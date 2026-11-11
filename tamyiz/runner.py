@@ -32,6 +32,7 @@ from tamyiz.callbacks import (
     ToolExecutionRecord,
 )
 from tamyiz.model_router import ModelFallbackEvent, ModelRouter
+from tamyiz.monitoring.metering import ModelPricingRegistry, UsageTurnRecord
 from tamyiz.router import RoutingDecision, TaskRouter
 from tamyiz.tools_registry import ToolRegistry
 
@@ -66,6 +67,13 @@ class TamyizRunResult:
     delegated_tools: list[str] = field(default_factory=list)
     completed_agents: list[str] = field(default_factory=list)
     events_count: int = 0
+    total_input_tokens: int = 0
+    total_output_tokens: int = 0
+    total_cached_tokens: int = 0
+    total_tokens: int = 0
+    estimated_cost_usd: float = 0.0
+    estimated_cost_inr: float = 0.0
+    usage_turns: list[UsageTurnRecord] = field(default_factory=list)
     routing_decision: RoutingDecision | None = None
 
 
@@ -105,6 +113,7 @@ class TamyizSystemRunner:
             on_search=on_search_event,
             on_tool=on_tool_event,
             approval_callback=approval_callback,
+            pricing_registry=ModelPricingRegistry(usd_to_inr_rate=self.settings.usd_to_inr_rate),
         )
 
         self._extra_specialist_tools: dict[str, Sequence[Any]] = {}
@@ -301,6 +310,14 @@ class TamyizSystemRunner:
         if not final_report:
             raise TamyizExecutionError("Coordinator completed without producing a final response.")
 
+        turns = list(self.trace_recorder.usage_turns)
+        tot_in = sum(t.input_tokens for t in turns)
+        tot_out = sum(t.output_tokens for t in turns)
+        tot_cached = sum(t.cached_tokens for t in turns)
+        tot_tokens = sum(t.total_tokens for t in turns)
+        tot_usd = round(sum(t.estimated_cost_usd for t in turns), 6)
+        tot_inr = round(sum(t.estimated_cost_inr for t in turns), 4)
+
         return TamyizRunResult(
             task=cleaned_task,
             session_id=active_session_id,
@@ -324,6 +341,13 @@ class TamyizSystemRunner:
             delegated_tools=delegated_tools,
             completed_agents=self.trace_recorder.completed_agents,
             events_count=events_count,
+            total_input_tokens=tot_in,
+            total_output_tokens=tot_out,
+            total_cached_tokens=tot_cached,
+            total_tokens=tot_tokens,
+            estimated_cost_usd=tot_usd,
+            estimated_cost_inr=tot_inr,
+            usage_turns=turns,
             routing_decision=decision,
         )
 

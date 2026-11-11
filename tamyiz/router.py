@@ -353,6 +353,12 @@ class TaskRouter:
             )
 
         if category == TaskCategory.DOCUMENT_PDF_ANALYSIS:
+            if any(k in lower for k in ("knowledge base", "company knowledge", "rag", "uploaded documents")):
+                return (
+                    ExecutionMode.SEQUENTIAL,
+                    ["knowledge_agent", "analysis_agent", "report_writer_agent"],
+                    "Sequential tenant RAG knowledge retrieval -> analysis -> report pipeline selected.",
+                )
             if complexity == TaskComplexity.COMPLEX:
                 return (
                     ExecutionMode.SEQUENTIAL,
@@ -449,6 +455,24 @@ class TaskRouter:
             agent_tools["document_agent"] = doc_tools
             reasons["tools:document_agent"] = (
                 f"Granted {doc_tools} restricted to authorized project directories."
+            )
+
+        if "knowledge_agent" in agent_tools:
+            agent_tools["knowledge_agent"] = ["knowledge_base_rag"]
+            reasons["tools:knowledge_agent"] = (
+                "Granted ['knowledge_base_rag'] for tenant-isolated vector RAG retrieval."
+            )
+
+        if "execution_agent" in agent_tools:
+            agent_tools["execution_agent"] = ["python_code_execution", "database_query"]
+            reasons["tools:execution_agent"] = (
+                "Granted ['python_code_execution', 'database_query'] for verified technical execution."
+            )
+
+        if "communication_agent" in agent_tools:
+            agent_tools["communication_agent"] = ["external_communication"]
+            reasons["tools:communication_agent"] = (
+                "Granted ['external_communication'] gated by mandatory human approval."
             )
 
         if has_consequential:

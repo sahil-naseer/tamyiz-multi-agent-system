@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import time
 from typing import Any, Callable
 
 from google.adk.agents.callback_context import CallbackContext
 from google.adk.models.llm_response import LlmResponse
 from google.adk.tools.base_tool import BaseTool
 from google.genai import types
+
+from tamyiz.monitoring.metering import ModelPricingRegistry, UsageTurnRecord
 
 GROUNDING_SOURCES_STATE_KEY = "research_grounding_sources"
 SEARCH_QUERIES_STATE_KEY = "research_search_queries"
@@ -67,7 +70,10 @@ class AgentTraceRecorder:
     search_queries: list[str] = field(default_factory=list)
     grounding_sources: list[GroundingSource] = field(default_factory=list)
     tool_executions: list[ToolExecutionRecord] = field(default_factory=list)
+    usage_turns: list[UsageTurnRecord] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    pricing_registry: ModelPricingRegistry = field(default_factory=ModelPricingRegistry)
+    _agent_start_times: dict[str, float] = field(default_factory=dict)
 
     def clear(self) -> None:
         """Resets recorded trace state for a new task run."""
@@ -75,7 +81,9 @@ class AgentTraceRecorder:
         self.search_queries.clear()
         self.grounding_sources.clear()
         self.tool_executions.clear()
+        self.usage_turns.clear()
         self.errors.clear()
+        self._agent_start_times.clear()
 
     def _record_tool(self, record: ToolExecutionRecord) -> None:
         self.tool_executions.append(record)
@@ -84,6 +92,7 @@ class AgentTraceRecorder:
 
     def before_agent(self, callback_context: CallbackContext) -> types.Content | None:
         """ADK before_agent_callback hook."""
+        self._agent_start_times[callback_context.agent_name] = time.monotonic()
         event = AgentExecutionEvent(
             agent_name=callback_context.agent_name,
             phase="started",
@@ -203,7 +212,36 @@ class AgentTraceRecorder:
         callback_context: CallbackContext,
         llm_response: LlmResponse,
     ) -> LlmResponse | None:
-        """ADK after_model_callback hook capturing Google Search queries and source URLs."""
+        """ADK after_model_callback hook capturing token usage and Google Search grounding."""
+        um = llm_response.usage_metadata
+        if um is not None:
+            in_tok = int(getattr(um, "prompt_token_count", 0) or 0)
+            out_tok = int(getattr(um, "candidates_token_count", 0) or 0)
+            cached_tok = int(getattr(um, "cached_content_token_count", 0) or 0)
+            tot_tok = int(getattr(um, "total_token_count", 0) or (in_tok + out_tok))
+            model_ver = str(getattr(llm_response, "model_version", None) or "gemini-3.8-flash")
+            start_ts = self._agent_start_times.get(callback_context.agent_name, time.monotonic())
+            dur_ms = max(1, int((time.monotonic() - start_ts) * 1000))
+            usd, inr = self.pricing_registry.estimate_cost(
+                model_name=model_ver,
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                cached_tokens=cached_tok,
+            )
+            self.usage_turns.append(
+                UsageTurnRecord(
+                    agent_name=callback_context.agent_name,
+                    model_name=model_ver,
+                    input_tokens=in_tok,
+                    output_tokens=out_tok,
+                    cached_tokens=cached_tok,
+                    total_tokens=tot_tok,
+                    duration_ms=dur_ms,
+                    estimated_cost_usd=usd,
+                    estimated_cost_inr=inr,
+                )
+            )
+
         gm = llm_response.grounding_metadata
         if gm is None:
             return None

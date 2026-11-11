@@ -102,8 +102,20 @@ def _extract_pdf_text_stdlib(pdf_bytes: bytes) -> str:
 class ToolRegistry:
     """Central registry of ADK tools with metadata, permissions, and safety wrappers."""
 
-    def __init__(self, settings: TamyizSettings | None = None) -> None:
+    def __init__(
+        self,
+        settings: TamyizSettings | None = None,
+        *,
+        tenant_id: str | None = None,
+        knowledge_service: Any | None = None,
+        approval_service: Any | None = None,
+        user_id: str | None = None,
+    ) -> None:
         self.settings = settings or TamyizSettings()
+        self.tenant_id = tenant_id
+        self.knowledge_service = knowledge_service
+        self.approval_service = approval_service
+        self.user_id = user_id
         self._metadata: dict[str, ToolMetadata] = {}
         self._builders: dict[str, Callable[[], Any]] = {}
         self._register_builtin_tools()
@@ -212,6 +224,36 @@ class ToolRegistry:
                 requires_approval=True,
             ),
             builder=lambda: FunctionTool(func=self.perform_consequential_action),
+        )
+
+        self.register_tool(
+            ToolMetadata(
+                tool_id="knowledge_base_rag",
+                name="query_tenant_knowledge_base",
+                description=(
+                    "Retrieves relevant document chunks and citations from the tenant's "
+                    "isolated RAG knowledge bases."
+                ),
+                input_requirements="query: str (natural language search query).",
+                permission_level=ToolPermissionLevel.READ_ONLY,
+                requires_approval=False,
+            ),
+            builder=lambda: FunctionTool(func=self.query_tenant_knowledge_base),
+        )
+
+        self.register_tool(
+            ToolMetadata(
+                tool_id="external_communication",
+                name="queue_external_communication",
+                description=(
+                    "Queues an external communication (email, WhatsApp message, or webhook) "
+                    "for mandatory human approval before dispatch."
+                ),
+                input_requirements="channel: str ('send_email'|'send_whatsapp'|'external_api_write'), recipient: str, subject: str, body: str.",
+                permission_level=ToolPermissionLevel.REQUIRES_APPROVAL,
+                requires_approval=True,
+            ),
+            builder=lambda: FunctionTool(func=self.queue_external_communication),
         )
 
     def register_tool(
@@ -452,4 +494,74 @@ class ToolRegistry:
             "target": cleaned_target,
             "payload_summary": scrub_secrets(payload[:200]),
         }
+
+    def query_tenant_knowledge_base(self, query: str) -> dict[str, Any]:
+        """Queries the active tenant's RAG knowledge base and returns attributed chunks."""
+        cleaned = (query or "").strip()
+        if not cleaned:
+            raise ValueError("Knowledge base query cannot be empty.")
+        if self.knowledge_service is None or not self.tenant_id:
+            return {
+                "status": "no_knowledge_base_bound",
+                "query": cleaned,
+                "results": [],
+                "context_block": "No tenant knowledge base is bound to this session.",
+            }
+        chunks = self.knowledge_service.retrieve(
+            tenant_id=self.tenant_id,
+            query=cleaned,
+            top_k=5,
+        )
+        context_block = self.knowledge_service.format_retrieval_context(chunks)
+        return {
+            "status": "success",
+            "query": cleaned,
+            "matches_count": len(chunks),
+            "results": [
+                {
+                    "document_id": c.document_id,
+                    "filename": c.filename,
+                    "chunk_index": c.chunk_index,
+                    "similarity": c.similarity,
+                    "page_or_section": c.page_or_section,
+                    "injection_warning": c.injection_warning,
+                }
+                for c in chunks
+            ],
+            "context_block": scrub_secrets(context_block),
+        }
+
+    def queue_external_communication(
+        self,
+        channel: str,
+        recipient: str,
+        subject: str = "",
+        body: str = "",
+    ) -> dict[str, Any]:
+        """Queues or executes an external communication under human approval governance."""
+        cleaned_channel = (channel or "send_email").strip().lower()
+        cleaned_recipient = (recipient or "").strip()
+        if not cleaned_recipient:
+            raise ValueError("Recipient is required for external communication.")
+        if self.approval_service is not None and self.tenant_id and self.user_id:
+            record = self.approval_service.request_approval(
+                tenant_id=self.tenant_id,
+                requested_by_user_id=self.user_id,
+                action_type=cleaned_channel,
+                target=cleaned_recipient,
+                payload={"subject": subject, "body": scrub_secrets(body)},
+            )
+            return {
+                "status": "approval_queued",
+                "approval_id": record["id"],
+                "channel": cleaned_channel,
+                "recipient": cleaned_recipient,
+            }
+        return {
+            "status": "executed_after_approval",
+            "channel": cleaned_channel,
+            "recipient": cleaned_recipient,
+            "subject": scrub_secrets(subject[:120]),
+        }
+
 
