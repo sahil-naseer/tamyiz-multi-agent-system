@@ -47,6 +47,11 @@ class TamyizSettings:
     use_vertexai: bool = False
     tool_timeout_seconds: float = 10.0
     max_file_bytes: int = 262_144
+    max_task_tokens: int = 250_000
+    usd_to_inr_rate: float = 84.50
+    environment: str = "development"
+    database_url: str = f"sqlite:///{PROJECT_ROOT / 'storage' / 'tamyiz_platform.db'}"
+    storage_root: Path = PROJECT_ROOT / "storage"
     authorized_dirs: tuple[Path, ...] = field(default_factory=lambda: (PROJECT_ROOT,))
 
 
@@ -124,6 +129,20 @@ def load_settings(*, require_credentials: bool = True) -> TamyizSettings:
     except ValueError:
         max_bytes = 262_144
 
+    try:
+        max_tokens = int(os.getenv("TAMYIZ_MAX_TASK_TOKENS", "250000"))
+    except ValueError:
+        max_tokens = 250_000
+
+    try:
+        usd_to_inr = float(os.getenv("TAMYIZ_USD_TO_INR_RATE", "84.50"))
+    except ValueError:
+        usd_to_inr = 84.50
+
+    env_name = os.getenv("TAMYIZ_ENV", "development").strip().lower() or "development"
+    default_db = f"sqlite:///{PROJECT_ROOT / 'storage' / 'tamyiz_platform.db'}"
+    db_url = os.getenv("TAMYIZ_DATABASE_URL", default_db).strip() or default_db
+
     return TamyizSettings(
         coordinator_model=os.getenv("TAMYIZ_COORDINATOR_MODEL", routine_model).strip() or routine_model,
         research_model=os.getenv("TAMYIZ_RESEARCH_MODEL", routine_model).strip() or routine_model,
@@ -138,5 +157,10 @@ def load_settings(*, require_credentials: bool = True) -> TamyizSettings:
         use_vertexai=use_vertex,
         tool_timeout_seconds=max(1.0, timeout_sec),
         max_file_bytes=max(1024, max_bytes),
+        max_task_tokens=max(1000, max_tokens),
+        usd_to_inr_rate=max(1.0, usd_to_inr),
+        environment=env_name,
+        database_url=db_url,
+        storage_root=PROJECT_ROOT / "storage",
         authorized_dirs=(PROJECT_ROOT,),
     )

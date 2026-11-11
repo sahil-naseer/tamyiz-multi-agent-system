@@ -9,7 +9,11 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 
-# ADK local caches / generated outputs
+# ADK local caches / generated outputs / tenant storage
 .adk/
 outputs/
+storage/
+*.db
+*.sqlite
+
 
