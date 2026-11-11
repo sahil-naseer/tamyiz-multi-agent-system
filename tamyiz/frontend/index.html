@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TAMYIZ — Multi-Agent Intelligence SaaS Platform</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- AUTHENTICATION & ONBOARDING OVERLAY -->
+  <div id="auth-screen" class="auth-screen">
+    <div class="auth-card">
+      <div class="brand-header">
+        <div class="brand-badge">TAMYIZ</div>
+        <div>
+          <h1>Multi-Agent Intelligence Platform</h1>
+          <p class="subtitle">Google ADK · Multi-Tenant RAG · Human Governance · Live Cost Telemetry</p>
+        </div>
+      </div>
+
+      <div class="auth-tabs">
+        <button id="tab-login-btn" class="tab-btn active" onclick="switchAuthTab('login')">Sign In</button>
+        <button id="tab-register-btn" class="tab-btn" onclick="switchAuthTab('register')">Onboard New Organization</button>
+      </div>
+
+      <div id="auth-error" class="alert alert-error hidden"></div>
+
+      <!-- LOGIN FORM -->
+      <form id="login-form" onsubmit="handleLogin(event)">
+        <label>Work Email
+          <input type="email" id="login-email" value="admin@tamyiz.local" required />
+        </label>
+        <label>Password
+          <input type="password" id="login-password" value="TamyizAdmin!2026" required />
+        </label>
+        <label>Workspace Slug (Optional)
+          <input type="text" id="login-tenant-slug" placeholder="tamyiz-enterprise-hq" />
+        </label>
+        <button type="submit" class="btn btn-primary btn-block">Sign In to Workspace</button>
+      </form>
+
+      <!-- REGISTER TENANT FORM -->
+      <form id="register-form" class="hidden" onsubmit="handleRegisterTenant(event)">
+        <label>Organization Name
+          <input type="text" id="reg-tenant-name" placeholder="Acme Global Intelligence" required />
+        </label>
+        <label>Workspace Slug
+          <input type="text" id="reg-tenant-slug" placeholder="acme-global" required />
+        </label>
+        <label>Administrator Full Name
+          <input type="text" id="reg-admin-name" placeholder="Sarah Al-Mansoor" required />
+        </label>
+        <label>Administrator Email
+          <input type="email" id="reg-admin-email" placeholder="sarah@acme.example" required />
+        </label>
+        <label>Password (min 8 chars)
+          <input type="password" id="reg-admin-password" minlength="8" required />
+        </label>
+        <label>Monthly Token Budget (USD)
+          <input type="number" id="reg-budget" value="250" min="10" step="10" required />
+        </label>
+        <button type="submit" class="btn btn-primary btn-block">Create Isolated Tenant Workspace</button>
+      </form>
+
+      <div class="demo-roles-box">
+        <span class="demo-label">Quick Demo Role Presets (Tamyiz Enterprise HQ):</span>
+        <div class="demo-role-buttons">
+          <button type="button" class="btn btn-xs" onclick="fillDemoCredentials('admin@tamyiz.local', 'TamyizAdmin!2026')">Platform Admin</button>
+          <button type="button" class="btn btn-xs" onclick="fillDemoCredentials('org@tamyiz.local', 'TamyizOrg!2026')">Org Admin</button>
+          <button type="button" class="btn btn-xs" onclick="fillDemoCredentials('manager@tamyiz.local', 'TamyizMgr!2026')">Manager</button>
+          <button type="button" class="btn btn-xs" onclick="fillDemoCredentials('analyst@tamyiz.local', 'TamyizUser!2026')">Standard User</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MAIN APPLICATION SHELL -->
+  <div id="app-shell" class="app-shell hidden">
+    <!-- SIDEBAR NAVIGATION -->
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-badge">T</div>
+        <div>
+          <div class="brand-title">TAMYIZ AI</div>
+          <div id="sidebar-tenant-name" class="tenant-pill">Workspace</div>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav">
+        <button class="nav-item active" data-view="overview" onclick="switchView('overview')">1. Executive Dashboard</button>
+        <button class="nav-item" data-view="workspace" onclick="switchView('workspace')">2. AI Chat &amp; Live Task Runner</button>
+        <button class="nav-item" data-view="tasks" onclick="switchView('tasks')">3. Task History &amp; Reports</button>
+        <button class="nav-item" data-view="agents" onclick="switchView('agents')">4. Agent &amp; Tool Registry</button>
+        <button class="nav-item" data-view="knowledge" onclick="switchView('knowledge')">5. Knowledge Base &amp; RAG</button>
+        <button class="nav-item" data-view="approvals" onclick="switchView('approvals')">6. Approval Center <span id="nav-approval-badge" class="badge">0</span></button>
+        <button class="nav-item" data-view="integrations" onclick="switchView('integrations')">7. External Integrations</button>
+        <button class="nav-item" data-view="analytics" onclick="switchView('analytics')">8. Token &amp; Cost Analytics</button>
+        <button class="nav-item" data-view="users" onclick="switchView('users')">9. Org &amp; RBAC Users</button>
+        <button class="nav-item" data-view="admin" onclick="switchView('admin')">10. Platform Admin &amp; Audit</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="user-profile-summary" class="user-summary"></div>
+        <button class="btn btn-outline btn-sm btn-block" onclick="logout()">Sign Out</button>
+      </div>
+    </aside>
+
+    <!-- MAIN CONTENT AREA -->
+    <main class="main-content">
+      <header class="topbar">
+        <div>
+          <h2 id="view-title">Executive Dashboard</h2>
+          <p id="view-subtitle" class="text-muted">Multi-tenant intelligence telemetry, active workflows, and governance status.</p>
+        </div>
+        <div class="topbar-meta">
+          <span id="engine-status-pill" class="status-pill">Checking ADK Engine...</span>
+          <span id="role-badge-pill" class="role-pill">ROLE</span>
+        </div>
+      </header>
+
+      <div id="global-toast" class="alert hidden"></div>
+
+      <!-- VIEW 1: EXECUTIVE DASHBOARD -->
+      <section id="view-overview" class="view-section">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">Total Tasks Executed</span>
+            <strong id="kpi-total-tasks" class="kpi-value">0</strong>
+            <span class="kpi-sub">Across isolated tenant workspace</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Total Tokens Metered</span>
+            <strong id="kpi-total-tokens" class="kpi-value">0</strong>
+            <span id="kpi-token-breakdown" class="kpi-sub">In: 0 · Out: 0</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Estimated Spend (USD / INR)</span>
+            <strong id="kpi-total-cost" class="kpi-value">$0.0000 / ₹0.00</strong>
+            <span id="kpi-budget-status" class="kpi-sub">Monthly Budget: $500.00</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Pending Human Approvals</span>
+            <strong id="kpi-pending-approvals" class="kpi-value">0</strong>
+            <span class="kpi-sub">Gated external actions</span>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="panel">
+            <h3>Recent Multi-Agent Tasks</h3>
+            <div id="overview-recent-tasks" class="table-wrap"></div>
+          </div>
+          <div class="panel">
+            <h3>Active Budget &amp; Governance Alerts</h3>
+            <div id="overview-alerts"></div>
+            <h3 class="mt-1">Tenant Knowledge Bases</h3>
+            <div id="overview-kbs"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: AI CHAT & LIVE TASK WORKSPACE -->
+      <section id="view-workspace" class="view-section hidden">
+        <div class="grid-workspace">
+          <div class="panel">
+            <h3>Submit Intelligence Task or Chat Prompt</h3>
+            <form id="task-submit-form" onsubmit="submitIntelligenceTask(event)">
+              <div class="form-row">
+                <label>Conversation Memory Session
+                  <select id="task-conversation-select">
+                    <option value="">Stateless Single-Turn Task</option>
+                  </select>
+                </label>
+                <button type="button" class="btn btn-sm btn-outline" onclick="promptNewConversation()">+ New Session</button>
+              </div>
+              <label>Ground with Tenant Knowledge Base (RAG)
+                <select id="task-kb-select">
+                  <option value="">Auto-detect from prompt keywords</option>
+                </select>
+              </label>
+              <label>Task Prompt
+                <textarea id="task-prompt-input" rows="5" placeholder="Example: Summarize our corporate governance policy from the knowledge base and calculate 1250 * 48." required></textarea>
+              </label>
+              <div class="preset-chips">
+                <button type="button" class="chip" onclick="setTaskPrompt('Search our knowledge base for the TAMYIZ Enterprise Policy & SLA targets and summarize key governance rules.')">RAG Policy Query</button>
+                <button type="button" class="chip" onclick="setTaskPrompt('Calculate 450 * 12 + 380 and explain the compound growth implications.')">Math + Python Sandbox</button>
+                <button type="button" class="chip" onclick="setTaskPrompt('Analyze enterprise AI agent market trends, competitor strategies, and risks for B2B SaaS adoption.')">3-Agent Business Analysis</button>
+              </div>
+              <div class="checkbox-row">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="task-approve-consequential" />
+                  Pre-approve consequential tool execution within this run
+                </label>
+              </div>
+              <button type="submit" id="task-run-btn" class="btn btn-primary btn-block">Execute Multi-Agent Workflow</button>
+            </form>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header-flex">
+              <h3>Live Execution Progress &amp; Routing Telemetry</h3>
+              <button id="cancel-active-task-btn" class="btn btn-xs btn-danger hidden" onclick="cancelActiveTask()">Cancel Run</button>
+            </div>
+            <div id="live-progress-box" class="progress-container">
+              <div class="progress-bar-bg">
+                <div id="live-progress-bar" class="progress-bar-fill" style="width: 0%"></div>
+              </div>
+              <div class="progress-meta">
+                <span id="live-stage-label">Idle — submit a task to inspect live routing</span>
+                <span id="live-eta-label">ETA: --</span>
+              </div>
+            </div>
+            <div id="live-routing-card" class="routing-card"></div>
+            <div id="live-report-output" class="report-viewer"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: TASK HISTORY & REPORTS -->
+      <section id="view-tasks" class="view-section hidden">
+        <div class="panel">
+          <div class="panel-header-flex">
+            <h3>Tenant Task Execution History &amp; Downloadable Reports</h3>
+            <button class="btn btn-sm btn-outline" onclick="loadTasks()">Refresh</button>
+          </div>
+          <div id="tasks-history-table" class="table-wrap"></div>
+        </div>
+        <div id="selected-task-inspector" class="panel mt-1 hidden"></div>
+      </section>
+
+      <!-- VIEW 4: AGENT & TOOL REGISTRY -->
+      <section id="view-agents" class="view-section hidden">
+        <div class="grid-2">
+          <div class="panel">
+            <h3>Registered Google ADK Specialist Agents</h3>
+            <div id="agents-list-container"></div>
+          </div>
+          <div class="panel">
+            <h3>Dynamic Gemini Model Tiers &amp; Pricing</h3>
+            <div id="models-pricing-container"></div>
+          </div>
+        </div>
+        <div class="panel mt-1">
+          <h3>Sandboxed &amp; Governed Tool Registry</h3>
+          <div id="tools-registry-table" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 5: KNOWLEDGE BASE & RAG MANAGER -->
+      <section id="view-knowledge" class="view-section hidden">
+        <div class="grid-2">
+          <div class="panel">
+            <h3>1. Tenant Knowledge Bases</h3>
+            <form onsubmit="createKnowledgeBase(event)" class="compact-form">
+              <input type="text" id="new-kb-name" placeholder="New Knowledge Base Name (e.g. Legal Contracts)" required />
+              <input type="text" id="new-kb-desc" placeholder="Description" />
+              <button type="submit" class="btn btn-primary btn-sm">Create KB</button>
+            </form>
+            <div id="kb-list-container" class="mt-1"></div>
+          </div>
+
+          <div class="panel">
+            <h3>2. Ingest Document (PDF, DOCX, TXT, CSV, MD)</h3>
+            <form onsubmit="uploadFileToKB(event)" class="compact-form">
+              <label>Target Knowledge Base
+                <select id="upload-kb-select" required></select>
+              </label>
+              <label>Upload File (.pdf, .docx, .txt, .csv, .md)
+                <input type="file" id="upload-file-input" accept=".pdf,.docx,.txt,.csv,.md,.json" required />
+              </label>
+              <button type="submit" class="btn btn-primary btn-sm">Upload, Chunk &amp; Embed File</button>
+            </form>
+            <hr class="divider" />
+            <form onsubmit="ingestTextToKB(event)" class="compact-form">
+              <label>Or Paste Direct Document Content
+                <input type="text" id="paste-doc-filename" placeholder="q4_financial_notes.txt" required />
+              </label>
+              <textarea id="paste-doc-content" rows="3" placeholder="Paste internal policy, metrics, or product notes..." required></textarea>
+              <button type="submit" class="btn btn-outline btn-sm">Ingest Text Document</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="grid-2 mt-1">
+          <div class="panel">
+            <h3>Indexed Documents in Selected KB</h3>
+            <div id="kb-documents-list" class="table-wrap"></div>
+          </div>
+          <div class="panel">
+            <h3>3. Live Vector Similarity RAG Retrieval Tester</h3>
+            <form onsubmit="testRagRetrieval(event)" class="compact-form">
+              <input type="text" id="rag-test-query" placeholder="Ask a question against your uploaded documents..." required />
+              <button type="submit" class="btn btn-primary btn-sm">Search Vector Index</button>
+            </form>
+            <div id="rag-test-results" class="mt-1"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 6: HUMAN-IN-THE-LOOP APPROVAL CENTER -->
+      <section id="view-approvals" class="view-section hidden">
+        <div class="grid-2">
+          <div class="panel">
+            <h3>Queue Outbound Action for Human Approval</h3>
+            <p class="text-muted">All outbound emails, WhatsApp messages, and external webhook writes are held in PENDING state until approved by a Manager or Org Admin.</p>
+            <form onsubmit="createApprovalRequestUI(event)">
+              <label>Action Channel
+                <select id="approval-action-type">
+                  <option value="send_email">Send Outbound Email (SMTP)</option>
+                  <option value="send_whatsapp">Send WhatsApp Business Message</option>
+                  <option value="external_api_write">Trigger External Webhook / CRM Mutation</option>
+                </select>
+              </label>
+              <label>Recipient / Target Endpoint
+                <input type="text" id="approval-target" placeholder="client-exec@example.com or +14155550199" required />
+              </label>
+              <label>Subject / Header
+                <input type="text" id="approval-subject" value="Executive Q4 Intelligence Briefing" />
+              </label>
+              <label>Message Body / JSON Payload
+                <textarea id="approval-body" rows="3" required>Attached is the verified Q4 strategic risk analysis prepared by TAMYIZ.</textarea>
+              </label>
+              <button type="submit" class="btn btn-primary btn-sm">Submit to Approval Queue</button>
+            </form>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header-flex">
+              <h3>Governance Approval Queue</h3>
+              <button class="btn btn-xs btn-outline" onclick="loadApprovals()">Refresh Queue</button>
+            </div>
+            <div id="approvals-table-container" class="table-wrap"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 7: EXTERNAL INTEGRATIONS -->
+      <section id="view-integrations" class="view-section hidden">
+        <div class="grid-3">
+          <div class="panel">
+            <h3>Email (SMTP) Adapter</h3>
+            <p class="text-muted">Used for approved outbound reports. Never fakes delivery if unconfigured.</p>
+            <form onsubmit="saveIntegrationConfig(event, 'email')">
+              <label>SMTP Host <input type="text" id="smtp-host" placeholder="smtp.sendgrid.net" /></label>
+              <label>SMTP Port <input type="number" id="smtp-port" value="587" /></label>
+              <label>From Email <input type="email" id="smtp-from" placeholder="intelligence@company.com" /></label>
+              <button type="submit" class="btn btn-primary btn-sm">Save Email Config</button>
+            </form>
+          </div>
+
+          <div class="panel">
+            <h3>WhatsApp Cloud API Adapter</h3>
+            <p class="text-muted">Meta Graph API v21.0 integration for approved executive alerts.</p>
+            <form onsubmit="saveIntegrationConfig(event, 'whatsapp')">
+              <label>Phone Number ID <input type="text" id="wa-phone-id" placeholder="1092837465123" /></label>
+              <label>Access Token <input type="password" id="wa-token" placeholder="EAAG..." /></label>
+              <button type="submit" class="btn btn-primary btn-sm">Save WhatsApp Config</button>
+            </form>
+          </div>
+
+          <div class="panel">
+            <h3>Webhook / CRM Connector</h3>
+            <p class="text-muted">SSRF-hardened HTTPS webhook adapter (blocks localhost &amp; private IPs).</p>
+            <form onsubmit="saveIntegrationConfig(event, 'webhook')">
+              <label>HTTPS Webhook URL <input type="url" id="webhook-url" placeholder="https://api.crm.example.com/v1/events" /></label>
+              <button type="submit" class="btn btn-primary btn-sm">Save Webhook Config</button>
+            </form>
+          </div>
+        </div>
+        <div class="panel mt-1">
+          <h3>Configured Tenant Integrations Status</h3>
+          <div id="integrations-status-list"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 8: TOKEN & COST ANALYTICS -->
+      <section id="view-analytics" class="view-section hidden">
+        <div class="kpi-grid" id="analytics-kpi-cards"></div>
+        <div class="grid-2 mt-1">
+          <div class="panel">
+            <h3>Spend &amp; Token Breakdown by Gemini Model</h3>
+            <div id="analytics-by-model" class="table-wrap"></div>
+          </div>
+          <div class="panel">
+            <h3>Spend &amp; Token Breakdown by Specialist Agent</h3>
+            <div id="analytics-by-agent" class="table-wrap"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 9: ORG & RBAC USER MANAGEMENT -->
+      <section id="view-users" class="view-section hidden">
+        <div class="grid-2">
+          <div class="panel">
+            <h3>Provision Workspace User (RBAC)</h3>
+            <form onsubmit="createWorkspaceUser(event)">
+              <label>Full Name <input type="text" id="new-user-name" placeholder="Omar Farooq" required /></label>
+              <label>Work Email <input type="email" id="new-user-email" placeholder="omar@tamyiz.local" required /></label>
+              <label>Temporary Password <input type="password" id="new-user-password" minlength="8" required /></label>
+              <label>Role Assignment
+                <select id="new-user-role">
+                  <option value="standard_user">Standard User (Run tasks, upload docs)</option>
+                  <option value="manager">Manager (+ Approve actions, view costs &amp; audit)</option>
+                  <option value="org_admin">Organization Admin (+ Manage users &amp; integrations)</option>
+                </select>
+              </label>
+              <button type="submit" class="btn btn-primary btn-sm">Create User in Tenant</button>
+            </form>
+          </div>
+          <div class="panel">
+            <h3>Active Workspace Users</h3>
+            <div id="users-table-container" class="table-wrap"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 10: PLATFORM ADMIN & SECURITY AUDIT TRAIL -->
+      <section id="view-admin" class="view-section hidden">
+        <div class="grid-2">
+          <div class="panel">
+            <h3>Multi-Tenant Organizations Registry</h3>
+            <div id="tenants-table-container" class="table-wrap"></div>
+          </div>
+          <div class="panel">
+            <h3>Immutable Security &amp; Governance Audit Log</h3>
+            <div id="audit-events-container" class="table-wrap"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

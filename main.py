@@ -236,6 +236,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Save the final consolidated output as a Markdown file in outputs/.",
     )
+    parser.add_argument(
+        "--serve",
+        action="store_true",
+        help="Launch the multi-tenant FastAPI SaaS backend and web dashboard.",
+    )
+    parser.add_argument(
+        "--host",
+        type=str,
+        default="127.0.0.1",
+        help="Host interface when running with --serve (default: 127.0.0.1).",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8000,
+        help="Port when running with --serve (default: 8000).",
+    )
     return parser.parse_args(argv)
 
 
@@ -281,6 +298,12 @@ async def async_main(argv: list[str] | None = None) -> int:
 
 
 def main() -> int:
+    args = parse_args()
+    if args.serve:
+        import uvicorn
+
+        uvicorn.run("tamyiz.api.server:app", host=args.host, port=args.port, reload=False)
+        return 0
     return asyncio.run(async_main())
 
 
