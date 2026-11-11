@@ -384,7 +384,7 @@ def create_app(
             },
             "pricing": container.pricing_registry.list_pricing(),
             "usd_to_inr_rate": container.pricing_registry.usd_to_inr_rate,
-            "available_models_count": len(model_router.available_models),
+            "available_models_count": len(container.pricing_registry.list_pricing()),
         }
 
     # ------------------------------------------------------------------
