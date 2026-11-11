@@ -48,3 +48,4 @@ spec:
               path: /api/health
               port: 8080
             periodSeconds: 30
+
