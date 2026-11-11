@@ -89,7 +89,8 @@ class AuthenticatedPrincipal:
     tenant_id: str
     email: str
     role: Role
-    exp: int
+    exp: int = 0
+    full_name: str = ""
 
     def has_permission(self, permission: Permission) -> bool:
         return permission in ROLE_PERMISSIONS.get(self.role, set())
@@ -98,6 +99,14 @@ class AuthenticatedPrincipal:
         if not self.has_permission(permission):
             raise AuthorizationError(
                 f"Role '{self.role.value}' is not authorized for '{permission.value}'."
+            )
+
+    def assert_tenant_access(self, target_tenant_id: str) -> None:
+        if self.role == Role.PLATFORM_ADMIN:
+            return
+        if self.tenant_id != target_tenant_id:
+            raise AuthorizationError(
+                f"Cross-tenant access denied: user in '{self.tenant_id}' cannot access '{target_tenant_id}'."
             )
 
 

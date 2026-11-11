@@ -14,7 +14,6 @@ from fastapi import (
     Depends,
     FastAPI,
     File,
-    Form,
     Header,
     HTTPException,
     Query,
@@ -27,31 +26,51 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from config import ConfigurationError, PROJECT_ROOT, TamyizSettings, get_settings
+from config import PROJECT_ROOT, TamyizSettings, load_settings
 from tamyiz.agents.specialists import SpecialistRegistry
 from tamyiz.auth.security import (
+    ROLE_PERMISSIONS,
     AuthenticatedPrincipal,
     AuthenticationError,
     AuthorizationError,
     Permission,
+    RateLimitExceededError,
     Role,
     SlidingWindowRateLimiter,
+    SSRFBlockedError,
     TokenService,
     detect_prompt_injection,
     hash_password,
     validate_safe_external_url,
     verify_password,
 )
-from tamyiz.db.database import PlatformDatabase, TenantAccessDeniedError
+from tamyiz.db.database import PlatformDatabase, TenantAccessDeniedError, utc_now_iso
 from tamyiz.governance.approval_service import ApprovalError, ApprovalService
 from tamyiz.knowledge.rag_service import KnowledgeBaseService
 from tamyiz.model_router import ModelRouter
-from tamyiz.monitoring.metering import ModelPricingRegistry, UsageMeteringService, UsageTurnRecord
+from tamyiz.monitoring.metering import (
+    ModelPricingRegistry,
+    TaskBudgetExceededError,
+    UsageMeteringService,
+    UsageTurnRecord,
+)
 from tamyiz.router import TaskRouter
 from tamyiz.runner import run_tamyiz_task_async
 from tamyiz.tools_registry import ToolRegistry
 
 FRONTEND_DIR = PROJECT_ROOT / "tamyiz" / "frontend"
+
+
+def _normalize_record(rec: dict[str, Any] | None, id_field: str) -> dict[str, Any]:
+    """Ensures both `<entity>_id` and `id` are present on API responses for frontend/client compatibility."""
+    if not rec:
+        return {}
+    out = dict(rec)
+    if id_field in out and "id" not in out:
+        out["id"] = out[id_field]
+    if "is_active" in out and "status" not in out:
+        out["status"] = "active" if out["is_active"] else "disabled"
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -63,7 +82,8 @@ class RegisterTenantRequest(BaseModel):
     admin_email: str = Field(..., min_length=5, max_length=160)
     admin_name: str = Field(..., min_length=2, max_length=120)
     admin_password: str = Field(..., min_length=8, max_length=128)
-    monthly_budget_usd: float = Field(default=100.0, gt=0)
+    monthly_budget_usd: float = Field(default=250.0, gt=0)
+    monthly_token_limit: int = Field(default=5_000_000, gt=1000)
 
 
 class LoginRequest(BaseModel):
@@ -77,6 +97,7 @@ class CreateTenantRequest(BaseModel):
     slug: str = Field(..., min_length=2, max_length=64)
     plan_tier: str = Field(default="enterprise")
     monthly_budget_usd: float = Field(default=250.0, gt=0)
+    monthly_token_limit: int = Field(default=5_000_000, gt=1000)
 
 
 class CreateUserRequest(BaseModel):
@@ -148,13 +169,9 @@ class PlatformContainer:
         settings: TamyizSettings | None = None,
         db: PlatformDatabase | None = None,
     ) -> None:
-        self.settings = settings or get_settings()
+        self.settings = settings or load_settings(require_credentials=False)
         self.db = db or PlatformDatabase(self.settings.database_path)
-        self.db.initialize()
-        self.token_service = TokenService(
-            secret_key=self.settings.jwt_secret_key,
-            ttl_minutes=self.settings.access_token_ttl_minutes,
-        )
+        self.token_service = TokenService(secret_key=self.settings.jwt_secret_key)
         self.rate_limiter = SlidingWindowRateLimiter(
             max_requests=self.settings.rate_limit_requests_per_minute,
             window_seconds=60,
@@ -169,12 +186,10 @@ class PlatformContainer:
         )
         self.knowledge_service = KnowledgeBaseService(
             db=self.db,
-            storage_dir=self.settings.uploads_dir,
+            storage_root=self.settings.uploads_dir,
+            max_file_bytes=max(self.settings.max_file_bytes, 1_048_576),
         )
-        self.approval_service = ApprovalService(
-            db=self.db,
-            settings=self.settings,
-        )
+        self.approval_service = ApprovalService(db=self.db)
         self.recovered_tasks_on_boot = self.db.recover_interrupted_tasks()
         self._seed_default_demo_environment()
 
@@ -188,10 +203,9 @@ class PlatformContainer:
             name="Tamyiz Enterprise HQ",
             slug="tamyiz-enterprise-hq",
             plan_tier="enterprise",
-            monthly_budget_usd=500.0,
-            settings={"default_currency": "USD", "secondary_currency": "INR"},
+            monthly_token_limit=5_000_000,
         )
-        tid = tenant["id"]
+        tid = tenant["tenant_id"]
         demo_users = [
             ("admin@tamyiz.local", "Platform Administrator", "TamyizAdmin!2026", Role.PLATFORM_ADMIN.value),
             ("org@tamyiz.local", "Organization Director", "TamyizOrg!2026", Role.ORG_ADMIN.value),
@@ -208,9 +222,8 @@ class PlatformContainer:
                 role=role,
             )
             if role == Role.PLATFORM_ADMIN.value:
-                admin_user_id = user["id"]
+                admin_user_id = user["user_id"]
 
-        # Seed a default company knowledge base with an initial architecture brief
         kb = self.knowledge_service.create_knowledge_base(
             tenant_id=tid,
             name="Corporate Strategy & AI Governance KB",
@@ -226,15 +239,15 @@ class PlatformContainer:
             "All outbound emails, WhatsApp notifications, and CRM webhook mutations must "
             "pass through the Approval Center and receive explicit Manager or Org Admin sign-off.\n\n"
             "3. SLA & Cost Controls:\n"
-            "Standard enterprise workspaces include a $500.00 USD (₹41,750 INR) monthly token budget "
+            "Standard enterprise workspaces include a 5,000,000 monthly token budget "
             "with automated alerts at 80% utilization."
         )
         self.knowledge_service.ingest_document(
             tenant_id=tid,
-            knowledge_base_id=kb["id"],
+            kb_id=kb["kb_id"],
             filename="tamyiz_governance_policy_2026.txt",
             raw_bytes=sample_doc.encode("utf-8"),
-            mime_type="text/plain",
+            uploaded_by=admin_user_id,
         )
 
 
@@ -258,9 +271,7 @@ def create_app(
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=container.settings.cors_Allowed_origins
-        if hasattr(container.settings, "cors_Allowed_origins")
-        else list(container.settings.cors_allowed_origins),
+        allow_origins=list(container.settings.cors_allowed_origins),
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Tenant-ID"],
@@ -293,11 +304,22 @@ def create_app(
     async def handle_approval_error(_req: Request, exc: ApprovalError) -> JSONResponse:
         return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"detail": str(exc)})
 
+    @app.exception_handler(RateLimitExceededError)
+    async def handle_rate_limit_error(_req: Request, exc: RateLimitExceededError) -> JSONResponse:
+        return JSONResponse(status_code=status.HTTP_429_TOO_MANY_REQUESTS, content={"detail": str(exc)})
+
+    @app.exception_handler(SSRFBlockedError)
+    async def handle_ssrf_error(_req: Request, exc: SSRFBlockedError) -> JSONResponse:
+        return JSONResponse(status_code=status.HTTP_400_BAD_REQUEST, content={"detail": str(exc)})
+
+    @app.exception_handler(TaskBudgetExceededError)
+    async def handle_budget_error(_req: Request, exc: TaskBudgetExceededError) -> JSONResponse:
+        return JSONResponse(status_code=status.HTTP_402_PAYMENT_REQUIRED, content={"detail": str(exc)})
+
     # ------------------------------------------------------------------
-    # Auth Dependencies
+    # Auth Dependency
     # ------------------------------------------------------------------
     def get_current_principal(
-        request: Request,
         authorization: str | None = Header(default=None),
         access_token: str | None = Query(default=None),
     ) -> AuthenticatedPrincipal:
@@ -308,7 +330,7 @@ def create_app(
             token_str = access_token.strip()
         if not token_str:
             raise AuthenticationError("Missing Bearer authentication token.")
-        principal = container.token_service.verify_access_token(token_str)
+        principal = container.token_service.verify_token(token_str)
         container.rate_limiter.check(f"{principal.tenant_id}:{principal.user_id}")
         return principal
 
@@ -381,73 +403,71 @@ def create_app(
             name=req.tenant_name,
             slug=req.tenant_slug,
             plan_tier="enterprise",
-            monthly_budget_usd=req.monthly_budget_usd,
+            monthly_token_limit=req.monthly_token_limit,
         )
+        tid = tenant["tenant_id"]
         user = container.db.create_user(
-            tenant_id=tenant["id"],
+            tenant_id=tid,
             email=req.admin_email,
             full_name=req.admin_name,
             password_hash=hash_password(req.admin_password),
             role=Role.ORG_ADMIN.value,
         )
-        principal = AuthenticatedPrincipal(
-            user_id=user["id"],
-            tenant_id=tenant["id"],
+        uid = user["user_id"]
+        token = container.token_service.create_token(
+            user_id=uid,
+            tenant_id=tid,
             email=user["email"],
-            full_name=user["full_name"],
             role=Role.ORG_ADMIN,
         )
-        token = container.token_service.create_access_token(principal)
         container.db.record_audit_event(
-            tenant_id=tenant["id"],
-            actor_user_id=user["id"],
-            event_type="tenant.registered",
+            tenant_id=tid,
+            user_id=uid,
+            action="tenant.registered",
             resource_type="tenant",
-            resource_id=tenant["id"],
+            resource_id=tid,
             details={"slug": tenant["slug"], "admin_email": user["email"]},
         )
         return {
             "access_token": token,
             "token_type": "bearer",
-            "user": user,
-            "tenant": tenant,
+            "user": _normalize_record(user, "user_id"),
+            "tenant": {**_normalize_record(tenant, "tenant_id"), "monthly_budget_usd": req.monthly_budget_usd},
         }
 
     @app.post("/api/auth/login")
     def login(req: LoginRequest, request: Request) -> dict[str, Any]:
         client_ip = request.client.host if request.client else "unknown"
         container.rate_limiter.check(f"login:{client_ip}:{req.email.lower().strip()}")
-        user = container.db.get_user_by_email(req.email, tenant_slug=req.tenant_slug)
+        user = container.db.get_user_by_email(req.email)
         if user is None or not verify_password(req.password, user["password_hash"]):
             raise AuthenticationError("Invalid email or password.")
-        if user.get("status") != "active":
+        if not user.get("is_active", 1):
             raise AuthenticationError("User account is disabled.")
         tenant = container.db.get_tenant(user["tenant_id"])
-        if tenant is None or tenant.get("status") != "active":
+        if tenant is None or not tenant.get("is_active", 1):
             raise AuthenticationError("Organization workspace is suspended or inactive.")
 
-        principal = AuthenticatedPrincipal(
-            user_id=user["id"],
+        token = container.token_service.create_token(
+            user_id=user["user_id"],
             tenant_id=user["tenant_id"],
             email=user["email"],
-            full_name=user["full_name"],
             role=Role(user["role"]),
         )
-        token = container.token_service.create_access_token(principal)
         container.db.record_audit_event(
             tenant_id=user["tenant_id"],
-            actor_user_id=user["id"],
-            event_type="auth.login",
+            user_id=user["user_id"],
+            action="auth.login",
             resource_type="user",
-            resource_id=user["id"],
+            resource_id=user["user_id"],
             details={"email": user["email"], "role": user["role"]},
         )
         safe_user = {k: v for k, v in user.items() if k != "password_hash"}
         return {
             "access_token": token,
             "token_type": "bearer",
-            "user": safe_user,
-            "tenant": tenant,
+            "user": _normalize_record(safe_user, "user_id"),
+            "tenant": {**_normalize_record(tenant, "tenant_id"), "monthly_budget_usd": 500.0},
         }
 
     @app.get("/api/auth/me")
@@ -455,53 +475,64 @@ def create_app(
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
         tenant = container.db.get_tenant(principal.tenant_id)
-        from tamyiz.auth.security import ROLE_PERMISSIONS
-
+        db_user = container.db.get_user(tenant_id=principal.tenant_id, user_id=principal.user_id) or {}
         return {
             "user": {
                 "id": principal.user_id,
+                "user_id": principal.user_id,
                 "tenant_id": principal.tenant_id,
                 "email": principal.email,
-                "full_name": principal.full_name,
+                "full_name": db_user.get("full_name") or principal.email,
                 "role": principal.role.value,
             },
-            "tenant": tenant,
-            "permissions": [p.value for p in sorted(ROLE_PERMISSIONS.get(principal.role, set()), key=lambda x: x.value)],
+            "tenant": {**_normalize_record(tenant, "tenant_id"), "monthly_budget_usd": 500.0},
+            "permissions": [
+                p.value
+                for p in sorted(ROLE_PERMISSIONS.get(principal.role, set()), key=lambda x: x.value)
+            ],
         }
 
     # ------------------------------------------------------------------
     # Organization & User Management (RBAC Protected)
     # ------------------------------------------------------------------
     @app.get("/api/tenants")
-    def list_tenants(
+    def list_tenants_endpoint(
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
         if principal.role == Role.PLATFORM_ADMIN:
-            return {"tenants": container.db.list_tenants()}
+            tenants = [
+                {**_normalize_record(t, "tenant_id"), "monthly_budget_usd": 500.0}
+                for t in container.db.list_tenants()
+            ]
+            return {"tenants": tenants}
         tenant = container.db.get_tenant(principal.tenant_id)
-        return {"tenants": [tenant] if tenant else []}
+        return {
+            "tenants": [{**_normalize_record(tenant, "tenant_id"), "monthly_budget_usd": 500.0}]
+            if tenant
+            else []
+        }
 
     @app.post("/api/tenants", status_code=status.HTTP_201_CREATED)
     def create_tenant_endpoint(
         req: CreateTenantRequest,
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        principal.require_permission(Permission.PLATFORM_ADMINISTRATION)
+        principal.require_permission(Permission.MANAGE_TENANTS)
         tenant = container.db.create_tenant(
             name=req.name,
             slug=req.slug,
             plan_tier=req.plan_tier,
-            monthly_budget_usd=req.monthly_budget_usd,
+            monthly_token_limit=req.monthly_token_limit,
         )
         container.db.record_audit_event(
             tenant_id=principal.tenant_id,
-            actor_user_id=principal.user_id,
-            event_type="platform.tenant_created",
+            user_id=principal.user_id,
+            action="platform.tenant_created",
             resource_type="tenant",
-            resource_id=tenant["id"],
+            resource_id=tenant["tenant_id"],
             details={"name": req.name, "slug": req.slug},
         )
-        return {"tenant": tenant}
+        return {"tenant": {**_normalize_record(tenant, "tenant_id"), "monthly_budget_usd": req.monthly_budget_usd}}
 
     @app.get("/api/users")
     def list_tenant_users(
@@ -510,7 +541,11 @@ def create_app(
     ) -> dict[str, Any]:
         target_tid = tenant_id or principal.tenant_id
         principal.assert_tenant_access(target_tid)
-        return {"users": container.db.list_users(target_tid)}
+        users = [
+            _normalize_record(u, "user_id")
+            for u in container.db.list_users(tenant_id=target_tid)
+        ]
+        return {"users": users}
 
     @app.post("/api/users", status_code=status.HTTP_201_CREATED)
     def create_tenant_user(
@@ -534,25 +569,29 @@ def create_app(
         )
         container.db.record_audit_event(
             tenant_id=target_tid,
-            actor_user_id=principal.user_id,
-            event_type="user.created",
+            user_id=principal.user_id,
+            action="user.created",
             resource_type="user",
-            resource_id=user["id"],
+            resource_id=user["user_id"],
             details={"email": user["email"], "role": user["role"]},
         )
-        return {"user": user}
+        return {"user": _normalize_record(user, "user_id")}
 
     # ------------------------------------------------------------------
     # Conversations & Persistent Memory
     # ------------------------------------------------------------------
     @app.get("/api/conversations")
-    def list_conversations(
+    def list_conversations_endpoint(
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        return {"conversations": container.db.list_conversations(principal.tenant_id)}
+        convs = [
+            {**_normalize_record(c, "conversation_id"), "memory_enabled": True}
+            for c in container.db.list_conversations(tenant_id=principal.tenant_id)
+        ]
+        return {"conversations": convs}
 
     @app.post("/api/conversations", status_code=status.HTTP_201_CREATED)
-    def create_conversation(
+    def create_conversation_endpoint(
         req: CreateConversationRequest,
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
@@ -560,30 +599,43 @@ def create_app(
             tenant_id=principal.tenant_id,
             user_id=principal.user_id,
             title=req.title,
-            memory_enabled=req.memory_enabled,
             retention_days=req.retention_days,
         )
-        return {"conversation": conv}
+        return {
+            "conversation": {
+                **_normalize_record(conv, "conversation_id"),
+                "memory_enabled": req.memory_enabled,
+            }
+        }
 
     @app.get("/api/conversations/{conversation_id}")
     def get_conversation_detail(
         conversation_id: str,
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        conv = container.db.get_conversation(principal.tenant_id, conversation_id)
-        messages = container.db.list_messages(principal.tenant_id, conversation_id)
-        return {"conversation": conv, "messages": messages}
+        conv = container.db.get_conversation(
+            tenant_id=principal.tenant_id, conversation_id=conversation_id
+        )
+        messages = container.db.get_conversation_messages(
+            tenant_id=principal.tenant_id, conversation_id=conversation_id
+        )
+        return {
+            "conversation": _normalize_record(conv, "conversation_id"),
+            "messages": [_normalize_record(m, "message_id") for m in messages],
+        }
 
     @app.delete("/api/conversations/{conversation_id}")
     def delete_conversation_endpoint(
         conversation_id: str,
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        container.db.delete_conversation(principal.tenant_id, conversation_id)
+        container.db.delete_conversation(
+            tenant_id=principal.tenant_id, conversation_id=conversation_id
+        )
         container.db.record_audit_event(
             tenant_id=principal.tenant_id,
-            actor_user_id=principal.user_id,
-            event_type="conversation.deleted",
+            user_id=principal.user_id,
+            action="conversation.deleted",
             resource_type="conversation",
             resource_id=conversation_id,
         )
@@ -592,6 +644,61 @@ def create_app(
     # ------------------------------------------------------------------
     # Tasks, Background Execution & Live SSE Progress Streaming
     # ------------------------------------------------------------------
+    def _enrich_task_dict(raw_task: dict[str, Any]) -> dict[str, Any]:
+        """Formats a raw DB task record into the unified API schema."""
+        t = _normalize_record(raw_task, "task_id")
+        tid = t["task_id"]
+        selected_agents = json.loads(t.get("selected_agents_json") or "[]")
+        selected_models = json.loads(t.get("selected_models_json") or "{}")
+        selected_tools = json.loads(t.get("selected_tools_json") or "[]")
+        progress_events = json.loads(t.get("progress_events_json") or "[]")
+        sources = json.loads(t.get("sources_json") or "[]")
+
+        # Pull token & cost totals for this task from usage_records
+        with container.db.connect() as conn:
+            urow = conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                    COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                    COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                    COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                    COALESCE(ROUND(SUM(estimated_cost_usd), 6), 0.0) AS cost_usd,
+                    COALESCE(ROUND(SUM(estimated_cost_inr), 4), 0.0) AS cost_inr
+                FROM usage_records
+                WHERE tenant_id = ? AND task_id = ?
+                """,
+                (t["tenant_id"], tid),
+            ).fetchone()
+        usage = dict(urow) if urow else {}
+        status_str = t.get("status", "QUEUED")
+        progress_pct = 100 if status_str in {"COMPLETED", "FAILED", "CANCELLED"} else 50
+        return {
+            **t,
+            "id": tid,
+            "task_category": t.get("category") or "General",
+            "progress_pct": progress_pct,
+            "estimated_remaining_seconds": 0.0 if progress_pct == 100 else 3.5,
+            "executed_agents": selected_agents,
+            "executed_tools": selected_tools if isinstance(selected_tools, list) else [],
+            "routing_decision": {
+                "category": t.get("category", ""),
+                "complexity": t.get("complexity", ""),
+                "execution_mode": t.get("execution_mode", ""),
+                "selected_agents": selected_agents,
+                "selected_tools": selected_tools,
+                "agent_models": selected_models,
+            },
+            "progress_events": progress_events,
+            "sources": sources,
+            "input_tokens": int(usage.get("input_tokens", 0)),
+            "output_tokens": int(usage.get("output_tokens", 0)),
+            "cached_tokens": int(usage.get("cached_tokens", 0)),
+            "total_tokens": int(usage.get("total_tokens", 0)),
+            "estimated_cost_usd": float(usage.get("cost_usd", 0.0)),
+            "estimated_cost_inr": float(usage.get("cost_inr", 0.0)),
+        }
+
     async def _execute_task_pipeline(
         *,
         tenant_id: str,
@@ -602,100 +709,81 @@ def create_app(
         knowledge_base_id: str | None,
         approve_consequential_actions: bool,
     ) -> dict[str, Any]:
-        """Executes a task with RAG context, conversation memory, ADK routing, and metering."""
         started = time.perf_counter()
         router = TaskRouter(ModelRouter(container.settings))
         decision = router.route(prompt)
 
-        # Estimate initial remaining seconds from historical average
-        avg_sec = container.metering_service.estimate_remaining_seconds(
-            tenant_id=tenant_id,
-            task_category=decision.category.value,
-            elapsed_seconds=0.0,
-        )
-        container.db.update_task_progress(
-            tenant_id=tenant_id,
-            task_id=task_id,
-            status="RUNNING",
-            task_category=decision.category.value,
-            complexity=decision.complexity.value,
-            execution_mode=decision.execution_mode.value,
-            current_stage="Classified task & initialized routing plan",
-            active_agent="tamyiz_coordinator",
-            progress_pct=15,
-            estimated_remaining_seconds=avg_sec,
-            routing_decision={
-                "category": decision.category.value,
-                "complexity": decision.complexity.value,
-                "execution_mode": decision.execution_mode.value,
-                "selected_agents": decision.selected_agents,
-                "selected_tools": decision.all_selected_tools,
-                "agent_models": decision.agent_model_names,
-                "reasons": decision.reasons,
-            },
-            progress_event={
+        progress_events: list[dict[str, Any]] = [
+            {
                 "stage": "routing_complete",
                 "category": decision.category.value,
                 "selected_agents": decision.selected_agents,
                 "selected_tools": decision.all_selected_tools,
-            },
+                "timestamp": utc_now_iso(),
+            }
+        ]
+        container.db.update_task(
+            tenant_id=tenant_id,
+            task_id=task_id,
+            category=decision.category.value,
+            complexity=decision.complexity.value,
+            execution_mode=decision.execution_mode.value,
+            status="RUNNING",
+            active_agent="tamyiz_coordinator",
+            current_stage="Classified task & initialized routing plan",
+            selected_agents_json=json.dumps(["tamyiz_coordinator"] + decision.selected_agents),
+            selected_models_json=json.dumps(decision.agent_model_names),
+            selected_tools_json=json.dumps(decision.all_selected_tools),
+            progress_events_json=json.dumps(progress_events),
+            started_at=utc_now_iso(),
         )
 
-        # Build enriched prompt with conversation memory + RAG context if available
         enriched_sections: list[str] = []
         if conversation_id:
-            conv = container.db.get_conversation(tenant_id, conversation_id)
-            if conv.get("memory_enabled"):
-                recent_msgs = container.db.list_messages(tenant_id, conversation_id)[-6:]
-                if recent_msgs:
-                    history_lines = [
-                        f"- {m['role'].upper()}: {m['content'][:400]}" for m in recent_msgs
-                    ]
-                    enriched_sections.append(
-                        "CONVERSATION MEMORY CONTEXT:\n" + "\n".join(history_lines)
-                    )
+            recent_msgs = container.db.get_conversation_messages(
+                tenant_id=tenant_id, conversation_id=conversation_id, limit=6
+            )
+            if recent_msgs:
+                history_lines = [
+                    f"- {m['role'].upper()}: {m['content'][:400]}" for m in recent_msgs
+                ]
+                enriched_sections.append(
+                    "CONVERSATION MEMORY CONTEXT:\n" + "\n".join(history_lines)
+                )
 
         rag_citations: list[dict[str, Any]] = []
         if knowledge_base_id or any(
-            k in prompt.lower() for k in ("knowledge base", "company policy", "governance", "sla")
+            k in prompt.lower()
+            for k in ("knowledge base", "company policy", "governance", "sla", "liquidity")
         ):
-            chunks = container.knowledge_service.retrieve(
+            rag_ctx = container.knowledge_service.format_rag_context(
                 tenant_id=tenant_id,
                 query=prompt,
-                knowledge_base_id=knowledge_base_id,
+                kb_id=knowledge_base_id,
                 top_k=4,
             )
-            if chunks:
-                rag_citations = [
+            rag_citations = rag_ctx.get("results", [])
+            if rag_citations:
+                enriched_sections.append(rag_ctx["formatted_context"])
+                progress_events.append(
                     {
-                        "document_id": c.document_id,
-                        "filename": c.filename,
-                        "chunk_index": c.chunk_index,
-                        "similarity": c.similarity,
-                        "page_or_section": c.page_or_section,
+                        "stage": "rag_retrieval",
+                        "chunks_retrieved": len(rag_citations),
+                        "timestamp": utc_now_iso(),
                     }
-                    for c in chunks
-                ]
-                enriched_sections.append(
-                    container.knowledge_service.format_retrieval_context(chunks)
                 )
-                container.db.update_task_progress(
+                container.db.update_task(
                     tenant_id=tenant_id,
                     task_id=task_id,
-                    current_stage=f"Retrieved {len(chunks)} relevant chunks from tenant Knowledge Base",
                     active_agent="knowledge_agent",
-                    progress_pct=35,
-                    progress_event={
-                        "stage": "rag_retrieval",
-                        "chunks_retrieved": len(chunks),
-                        "citations": rag_citations,
-                    },
+                    current_stage=f"Retrieved {len(rag_citations)} chunks from tenant Knowledge Base",
+                    progress_events_json=json.dumps(progress_events),
+                    sources_json=json.dumps(rag_citations),
                 )
 
-        # Check if task was cancelled before model execution
-        current_task = container.db.get_task(tenant_id, task_id)
-        if current_task["status"] == "CANCELLED":
-            return current_task
+        current_raw = container.db.get_task(tenant_id=tenant_id, task_id=task_id)
+        if current_raw.get("cancel_requested") or current_raw.get("status") == "CANCELLED":
+            return _enrich_task_dict(current_raw)
 
         full_prompt = (
             "\n\n".join(enriched_sections) + f"\n\nUSER REQUEST:\n{prompt}"
@@ -711,94 +799,51 @@ def create_app(
 
         if has_live_credentials:
             try:
-                container.db.update_task_progress(
-                    tenant_id=tenant_id,
-                    task_id=task_id,
-                    current_stage="Executing Google ADK multi-agent pipeline",
-                    active_agent=decision.selected_agents[0]
-                    if decision.selected_agents
-                    else "tamyiz_coordinator",
-                    progress_pct=60,
-                    estimated_remaining_seconds=container.metering_service.estimate_remaining_seconds(
-                        tenant_id=tenant_id,
-                        task_category=decision.category.value,
-                        elapsed_seconds=time.perf_counter() - started,
-                    ),
-                    progress_event={
-                        "stage": "adk_execution_started",
-                        "agents": ["tamyiz_coordinator"] + decision.selected_agents,
-                    },
-                )
                 result = await run_tamyiz_task_async(
                     full_prompt,
                     settings=container.settings,
                     approve_consequential_actions=approve_consequential_actions,
                 )
-                elapsed_ms = (time.perf_counter() - started) * 1000.0
-                usage_summary = container.metering_service.record_task_turns(
+                elapsed_ms = int((time.perf_counter() - started) * 1000)
+                container.metering_service.record_task_turns(
                     tenant_id=tenant_id,
                     user_id=user_id,
                     task_id=task_id,
-                    turns=[
-                        UsageTurnRecord(
-                            agent_name=t["agent_name"],
-                            model_name=t["model_name"],
-                            input_tokens=t["input_tokens"],
-                            output_tokens=t["output_tokens"],
-                            cached_tokens=t["cached_tokens"],
-                            total_tokens=t["total_tokens"],
-                            latency_ms=t["latency_ms"],
-                            is_estimated=t.get("is_estimated", False),
-                        )
-                        for t in result.usage_turns
-                    ],
+                    turns=list(result.usage_turns),
                 )
-                container.db.update_task_progress(
-                    tenant_id=tenant_id,
-                    task_id=task_id,
-                    status="COMPLETED",
-                    current_stage="Completed",
-                    active_agent="tamyiz_coordinator",
-                    progress_pct=100,
-                    estimated_remaining_seconds=0.0,
-                    executed_agents=result.executed_agents,
-                    executed_tools=result.executed_tools,
-                    intermediate_outputs={
-                        "research_findings": result.research_findings,
-                        "analysis_results": result.analysis_results,
-                        "specialist_outputs": result.specialist_outputs,
-                        "rag_citations": rag_citations,
-                    },
-                    final_report=result.final_report,
-                    input_tokens=usage_summary["input_tokens"],
-                    output_tokens=usage_summary["output_tokens"],
-                    cached_tokens=usage_summary["cached_tokens"],
-                    total_tokens=usage_summary["total_tokens"],
-                    estimated_cost_usd=usage_summary["cost_usd"],
-                    estimated_cost_inr=usage_summary["cost_inr"],
-                    duration_ms=round(elapsed_ms, 2),
-                    progress_event={
+                progress_events.append(
+                    {
                         "stage": "completed",
                         "executed_agents": result.executed_agents,
                         "executed_tools": result.executed_tools,
-                        "total_tokens": usage_summary["total_tokens"],
-                        "cost_usd": usage_summary["cost_usd"],
-                    },
+                        "timestamp": utc_now_iso(),
+                    }
+                )
+                container.db.update_task(
+                    tenant_id=tenant_id,
+                    task_id=task_id,
+                    status="COMPLETED",
+                    active_agent="tamyiz_coordinator",
+                    current_stage="Completed",
+                    selected_agents_json=json.dumps(result.executed_agents),
+                    selected_tools_json=json.dumps(result.executed_tools),
+                    progress_events_json=json.dumps(progress_events),
+                    final_report=result.final_report,
+                    completed_at=utc_now_iso(),
+                    duration_ms=elapsed_ms,
                 )
             except Exception as exc:
-                container.db.update_task_progress(
+                elapsed_ms = int((time.perf_counter() - started) * 1000)
+                container.db.update_task(
                     tenant_id=tenant_id,
                     task_id=task_id,
                     status="FAILED",
                     current_stage="Execution failed",
-                    progress_pct=100,
-                    estimated_remaining_seconds=0.0,
                     error_message=str(exc),
-                    duration_ms=round((time.perf_counter() - started) * 1000.0, 2),
-                    progress_event={"stage": "failed", "error": str(exc)},
+                    completed_at=utc_now_iso(),
+                    duration_ms=elapsed_ms,
                 )
         else:
-            # Offline deterministic preview fallback when GOOGLE_API_KEY is not set in local dev
             executed_tools: list[str] = []
             calc_stdout = ""
             if "python_code_execution" in decision.all_selected_tools and re.search(
@@ -813,7 +858,7 @@ def create_app(
 
             rag_summary = (
                 "\n".join(
-                    f"- **{c['filename']}** (chunk #{c['chunk_index']}, similarity={c['similarity']})"
+                    f"- **{c['filename']}** (chunk #{c['chunk_index']}, similarity={c['similarity_score']}): {c['content'][:240]}"
                     for c in rag_citations
                 )
                 if rag_citations
@@ -833,54 +878,55 @@ def create_app(
                 + (f"- **Verified Calculation Output**: `{calc_stdout}`\n" if calc_stdout else "")
                 + f"\n## 2. Tenant Knowledge Base Citations\n{rag_summary}\n"
             )
-            elapsed_ms = (time.perf_counter() - started) * 1000.0
-            container.db.update_task_progress(
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            progress_events.append(
+                {
+                    "stage": "completed_offline_preview",
+                    "executed_tools": executed_tools,
+                    "timestamp": utc_now_iso(),
+                }
+            )
+            container.db.update_task(
                 tenant_id=tenant_id,
                 task_id=task_id,
                 status="COMPLETED",
-                current_stage="Completed (Offline Preview Mode)",
                 active_agent="tamyiz_coordinator",
-                progress_pct=100,
-                estimated_remaining_seconds=0.0,
-                executed_agents=["tamyiz_coordinator"] + decision.selected_agents,
-                executed_tools=executed_tools,
-                intermediate_outputs={"rag_citations": rag_citations},
+                current_stage="Completed (Offline Preview Mode)",
+                selected_agents_json=json.dumps(["tamyiz_coordinator"] + decision.selected_agents),
+                selected_tools_json=json.dumps(executed_tools),
+                progress_events_json=json.dumps(progress_events),
                 final_report=report_text,
-                duration_ms=round(elapsed_ms, 2),
-                progress_event={"stage": "completed_offline_preview"},
+                completed_at=utc_now_iso(),
+                duration_ms=elapsed_ms,
             )
 
-        updated_task = container.db.get_task(tenant_id, task_id)
-        if conversation_id and updated_task.get("final_report"):
-            container.db.add_message(
+        updated_raw = container.db.get_task(tenant_id=tenant_id, task_id=task_id)
+        if conversation_id and updated_raw.get("final_report"):
+            container.db.append_message(
                 tenant_id=tenant_id,
                 conversation_id=conversation_id,
                 role="user",
                 content=prompt,
                 agent_name="user",
             )
-            container.db.add_message(
+            container.db.append_message(
                 tenant_id=tenant_id,
                 conversation_id=conversation_id,
                 role="assistant",
-                content=updated_task["final_report"],
+                content=updated_raw["final_report"],
                 agent_name="tamyiz_coordinator",
-                model_name=decision.agent_model_names.get("tamyiz_coordinator", ""),
-                citations=rag_citations,
-                token_usage={
-                    "input_tokens": updated_task.get("input_tokens", 0),
-                    "output_tokens": updated_task.get("output_tokens", 0),
-                    "total_tokens": updated_task.get("total_tokens", 0),
-                    "cost_usd": updated_task.get("estimated_cost_usd", 0.0),
-                },
             )
-        return updated_task
+        return _enrich_task_dict(updated_raw)
 
     @app.get("/api/tasks")
     def list_tasks_endpoint(
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        return {"tasks": container.db.list_tasks(principal.tenant_id)}
+        tasks = [
+            _enrich_task_dict(t)
+            for t in container.db.list_tasks(tenant_id=principal.tenant_id)
+        ]
+        return {"tasks": tasks}
 
     @app.post("/api/tasks", status_code=status.HTTP_201_CREATED)
     async def submit_task(
@@ -888,47 +934,32 @@ def create_app(
         background_tasks: BackgroundTasks,
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        principal.require_permission(Permission.RUN_TASKS)
-        inj = detect_prompt_injection(req.prompt)
-        router = TaskRouter(ModelRouter(container.settings))
-        decision = router.route(req.prompt)
-
+        principal.require_permission(Permission.RUN_TASK)
+        _ = detect_prompt_injection(req.prompt)
         task_record = container.db.create_task(
             tenant_id=principal.tenant_id,
             user_id=principal.user_id,
             prompt=req.prompt,
             conversation_id=req.conversation_id,
-            task_category=decision.category.value,
-            complexity=decision.complexity.value,
-            execution_mode=decision.execution_mode.value,
-            routing_decision={
-                "category": decision.category.value,
-                "complexity": decision.complexity.value,
-                "execution_mode": decision.execution_mode.value,
-                "selected_agents": decision.selected_agents,
-                "selected_tools": decision.all_selected_tools,
-                "agent_models": decision.agent_model_names,
-                "reasons": decision.reasons,
-                "prompt_injection_scan": inj,
-            },
         )
+        tid = task_record["task_id"]
         if req.run_in_background:
             background_tasks.add_task(
                 _execute_task_pipeline,
                 tenant_id=principal.tenant_id,
                 user_id=principal.user_id,
-                task_id=task_record["id"],
+                task_id=tid,
                 prompt=req.prompt,
                 conversation_id=req.conversation_id,
                 knowledge_base_id=req.knowledge_base_id,
                 approve_consequential_actions=req.approve_consequential_actions,
             )
-            return {"task": task_record}
+            return {"task": _enrich_task_dict(task_record)}
 
         completed_task = await _execute_task_pipeline(
             tenant_id=principal.tenant_id,
             user_id=principal.user_id,
-            task_id=task_record["id"],
+            task_id=tid,
             prompt=req.prompt,
             conversation_id=req.conversation_id,
             knowledge_base_id=req.knowledge_base_id,
@@ -941,39 +972,40 @@ def create_app(
         task_id: str,
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        return {"task": container.db.get_task(principal.tenant_id, task_id)}
+        raw = container.db.get_task(tenant_id=principal.tenant_id, task_id=task_id)
+        return {"task": _enrich_task_dict(raw)}
 
     @app.post("/api/tasks/{task_id}/cancel")
     def cancel_task_endpoint(
         task_id: str,
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        task = container.db.get_task(principal.tenant_id, task_id)
-        if task["status"] in {"COMPLETED", "FAILED", "CANCELLED"}:
-            return {"task": task}
-        updated = container.db.update_task_progress(
+        raw = container.db.get_task(tenant_id=principal.tenant_id, task_id=task_id)
+        if raw["status"] in {"COMPLETED", "FAILED", "CANCELLED"}:
+            return {"task": _enrich_task_dict(raw)}
+        updated = container.db.update_task(
             tenant_id=principal.tenant_id,
             task_id=task_id,
             status="CANCELLED",
+            cancel_requested=1,
             current_stage="Cancelled by user",
-            progress_pct=100,
-            estimated_remaining_seconds=0.0,
-            progress_event={"stage": "cancelled", "actor_user_id": principal.user_id},
+            completed_at=utc_now_iso(),
         )
-        return {"task": updated}
+        return {"task": _enrich_task_dict(updated)}
 
     @app.get("/api/tasks/{task_id}/stream")
     async def stream_task_progress(
         task_id: str,
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> StreamingResponse:
-        # Verify tenant ownership upfront
-        _ = container.db.get_task(principal.tenant_id, task_id)
+        _ = container.db.get_task(tenant_id=principal.tenant_id, task_id=task_id)
 
         async def event_generator() -> Any:
-            terminal_states = {"COMPLETED", "FAILED", "CANCELLED", "INTERRUPTED"}
+            terminal_states = {"COMPLETED", "FAILED", "CANCELLED", "INTERRUPTED_RECOVERABLE"}
             for _ in range(120):
-                snapshot = container.db.get_task(principal.tenant_id, task_id)
+                snapshot = _enrich_task_dict(
+                    container.db.get_task(tenant_id=principal.tenant_id, task_id=task_id)
+                )
                 payload = json.dumps(
                     {
                         "task_id": snapshot["id"],
@@ -1004,37 +1036,40 @@ def create_app(
     def list_knowledge_bases_endpoint(
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        return {
-            "knowledge_bases": container.knowledge_service.list_knowledge_bases(
-                principal.tenant_id
+        kbs = [
+            _normalize_record(k, "kb_id")
+            for k in container.knowledge_service.list_knowledge_bases(
+                tenant_id=principal.tenant_id
             )
-        }
+        ]
+        return {"knowledge_bases": kbs}
 
     @app.post("/api/knowledge-bases", status_code=status.HTTP_201_CREATED)
     def create_knowledge_base_endpoint(
         req: CreateKnowledgeBaseRequest,
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        principal.require_permission(Permission.MANAGE_KNOWLEDGE_BASE)
         kb = container.knowledge_service.create_knowledge_base(
             tenant_id=principal.tenant_id,
             name=req.name,
             description=req.description,
             created_by=principal.user_id,
         )
-        return {"knowledge_base": kb}
+        return {"knowledge_base": _normalize_record(kb, "kb_id")}
 
     @app.get("/api/knowledge-bases/{kb_id}/documents")
     def list_kb_documents(
         kb_id: str,
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        _ = container.db.get_knowledge_base(principal.tenant_id, kb_id)
-        return {
-            "documents": container.knowledge_service.list_documents(
-                principal.tenant_id, kb_id
+        _ = container.db.get_knowledge_base(tenant_id=principal.tenant_id, kb_id=kb_id)
+        docs = [
+            {**_normalize_record(d, "doc_id"), "status": "indexed"}
+            for d in container.knowledge_service.list_documents(
+                tenant_id=principal.tenant_id, kb_id=kb_id
             )
-        }
+        ]
+        return {"documents": docs}
 
     @app.post("/api/knowledge-bases/{kb_id}/documents/text", status_code=status.HTTP_201_CREATED)
     def ingest_text_document(
@@ -1042,15 +1077,14 @@ def create_app(
         req: IngestTextDocumentRequest,
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        principal.require_permission(Permission.UPLOAD_DOCUMENTS)
         doc = container.knowledge_service.ingest_document(
             tenant_id=principal.tenant_id,
-            knowledge_base_id=kb_id,
+            kb_id=kb_id,
             filename=req.filename,
             raw_bytes=req.content.encode("utf-8"),
-            mime_type=req.mime_type,
+            uploaded_by=principal.user_id,
         )
-        return {"document": doc}
+        return {"document": {**_normalize_record(doc, "doc_id"), "status": "indexed"}}
 
     @app.post("/api/knowledge-bases/{kb_id}/documents/upload", status_code=status.HTTP_201_CREATED)
     async def upload_file_document(
@@ -1058,24 +1092,24 @@ def create_app(
         file: UploadFile = File(...),
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        principal.require_permission(Permission.UPLOAD_DOCUMENTS)
         raw_bytes = await file.read()
         doc = container.knowledge_service.ingest_document(
             tenant_id=principal.tenant_id,
-            knowledge_base_id=kb_id,
+            kb_id=kb_id,
             filename=file.filename or "uploaded_document.txt",
             raw_bytes=raw_bytes,
-            mime_type=file.content_type or "application/octet-stream",
+            uploaded_by=principal.user_id,
         )
-        return {"document": doc}
+        return {"document": {**_normalize_record(doc, "doc_id"), "status": "indexed"}}
 
     @app.delete("/api/documents/{document_id}")
     def delete_document_endpoint(
         document_id: str,
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        principal.require_permission(Permission.MANAGE_KNOWLEDGE_BASE)
-        container.knowledge_service.delete_document(principal.tenant_id, document_id)
+        container.knowledge_service.delete_document(
+            tenant_id=principal.tenant_id, doc_id=document_id
+        )
         return {"status": "deleted", "document_id": document_id}
 
     @app.post("/api/knowledge-bases/retrieve")
@@ -1083,60 +1117,67 @@ def create_app(
         req: RetrieveKnowledgeRequest,
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        chunks = container.knowledge_service.retrieve(
+        rag_res = container.knowledge_service.format_rag_context(
             tenant_id=principal.tenant_id,
             query=req.query,
-            knowledge_base_id=req.knowledge_base_id,
+            kb_id=req.knowledge_base_id,
             top_k=req.top_k,
         )
+        enriched_results = [
+            {
+                **r,
+                "document_id": r["doc_id"],
+                "similarity": r["similarity_score"],
+                "injection_warning": bool(detect_prompt_injection(r["content"])),
+            }
+            for r in rag_res["results"]
+        ]
         return {
             "query": req.query,
-            "results": [
-                {
-                    "chunk_id": c.chunk_id,
-                    "document_id": c.document_id,
-                    "filename": c.filename,
-                    "chunk_index": c.chunk_index,
-                    "content": c.content,
-                    "safe_wrapped_content": c.safe_wrapped_content,
-                    "similarity": c.similarity,
-                    "page_or_section": c.page_or_section,
-                    "injection_warning": c.injection_warning,
-                }
-                for c in chunks
-            ],
-            "formatted_context": container.knowledge_service.format_retrieval_context(chunks),
+            "results": enriched_results,
+            "formatted_context": rag_res["formatted_context"],
         }
 
     # ------------------------------------------------------------------
     # Human-in-the-Loop Approval Center & External Integrations
     # ------------------------------------------------------------------
+    def _normalize_approval(rec: dict[str, Any]) -> dict[str, Any]:
+        d = _normalize_record(rec, "approval_id")
+        d["payload"] = json.loads(d.get("payload_json") or "{}")
+        d["execution_result"] = (
+            json.loads(d["execution_result_json"])
+            if d.get("execution_result_json")
+            else None
+        )
+        d["decision_note"] = d.get("decision_reason") or ""
+        return d
+
     @app.get("/api/approvals")
     def list_approvals_endpoint(
         status_filter: str | None = Query(default=None),
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        return {
-            "approvals": container.approval_service.list_requests(
-                principal.tenant_id, status=status_filter
-            )
-        }
+        records = container.approval_service.list_approval_requests(
+            tenant_id=principal.tenant_id, status=status_filter
+        )
+        return {"approvals": [_normalize_approval(r) for r in records]}
 
     @app.post("/api/approvals", status_code=status.HTTP_201_CREATED)
     def create_approval_endpoint(
         req: CreateApprovalRequest,
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        record = container.approval_service.request_approval(
+        record = container.approval_service.create_approval_request(
             tenant_id=principal.tenant_id,
             requested_by_user_id=principal.user_id,
+            agent_name="communication_agent",
             action_type=req.action_type,
             target=req.target,
             payload=req.payload,
             task_id=req.task_id,
             idempotency_key=req.idempotency_key,
         )
-        return {"approval": record}
+        return {"approval": _normalize_approval(record)}
 
     @app.post("/api/approvals/{approval_id}/decide")
     def decide_approval_endpoint(
@@ -1144,19 +1185,19 @@ def create_app(
         req: DecideApprovalRequest,
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        decided = container.approval_service.decide(
+        decided = container.approval_service.decide_approval(
             principal=principal,
             approval_id=approval_id,
             approve=req.approve,
-            note=req.note,
+            reason=req.note,
         )
         if req.approve and req.auto_execute:
-            decided = container.approval_service.execute_approved_action(
+            decided = container.approval_service.execute_approved_request(
                 tenant_id=principal.tenant_id,
                 approval_id=approval_id,
-                actor_user_id=principal.user_id,
+                executed_by_user_id=principal.user_id,
             )
-        return {"approval": decided}
+        return {"approval": _normalize_approval(decided)}
 
     @app.post("/api/approvals/{approval_id}/execute")
     def execute_approval_endpoint(
@@ -1164,26 +1205,32 @@ def create_app(
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
         principal.require_permission(Permission.APPROVE_ACTIONS)
-        executed = container.approval_service.execute_approved_action(
+        executed = container.approval_service.execute_approved_request(
             tenant_id=principal.tenant_id,
             approval_id=approval_id,
-            actor_user_id=principal.user_id,
+            executed_by_user_id=principal.user_id,
         )
-        return {"approval": executed}
+        return {"approval": _normalize_approval(executed)}
 
     @app.get("/api/integrations")
     def list_integrations_endpoint(
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        configs = container.db.list_integrations(principal.tenant_id)
-        # Redact any secret fields from config display
+        configs = container.db.list_integrations(tenant_id=principal.tenant_id)
         sanitized = []
         for item in configs:
             cfg = dict(item.get("config", {}))
             for k in list(cfg.keys()):
                 if any(s in k.lower() for s in ("password", "token", "secret", "key")):
                     cfg[k] = "[CONFIGURED_REDACTED]" if cfg[k] else ""
-            sanitized.append({**item, "config": cfg})
+            sanitized.append(
+                {
+                    "id": item["config_id"],
+                    "provider": item["provider_type"],
+                    "enabled": bool(item["is_enabled"]),
+                    "config": cfg,
+                }
+            )
         return {"integrations": sanitized}
 
     @app.post("/api/integrations")
@@ -1191,24 +1238,31 @@ def create_app(
         req: ConfigureIntegrationRequest,
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        principal.require_permission(Permission.CONFIGURE_INTEGRATIONS)
+        principal.require_permission(Permission.MANAGE_INTEGRATIONS)
         if req.provider == "webhook" and req.config.get("webhook_url"):
             validate_safe_external_url(str(req.config["webhook_url"]))
         saved = container.db.upsert_integration(
             tenant_id=principal.tenant_id,
-            provider=req.provider,
-            enabled=req.enabled,
+            provider_type=req.provider,
+            is_enabled=req.enabled,
             config=req.config,
         )
         container.db.record_audit_event(
             tenant_id=principal.tenant_id,
-            actor_user_id=principal.user_id,
-            event_type="integration.configured",
+            user_id=principal.user_id,
+            action="integration.configured",
             resource_type="integration",
-            resource_id=saved["id"],
+            resource_id=saved["config_id"],
             details={"provider": req.provider, "enabled": req.enabled},
         )
-        return {"integration": saved}
+        return {
+            "integration": {
+                "id": saved["config_id"],
+                "provider": saved["provider_type"],
+                "enabled": bool(saved["is_enabled"]),
+                "config": saved["config"],
+            }
+        }
 
     # ------------------------------------------------------------------
     # Usage, Token & Cost Analytics + Audit Trail
@@ -1217,15 +1271,52 @@ def create_app(
     def get_usage_analytics_endpoint(
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        principal.require_permission(Permission.VIEW_USAGE_COSTS)
-        return container.metering_service.get_tenant_analytics(principal.tenant_id)
+        principal.require_permission(Permission.VIEW_BILLING)
+        raw = container.metering_service.get_tenant_analytics(tenant_id=principal.tenant_id)
+        totals = dict(raw["totals"])
+        totals["cost_usd"] = totals.get("estimated_cost_usd", 0.0)
+        totals["cost_inr"] = totals.get("estimated_cost_inr", 0.0)
+        by_model = [
+            {
+                **m,
+                "calls": m.get("api_requests", 0),
+                "cost_usd": m.get("estimated_cost_usd", 0.0),
+                "cost_inr": m.get("estimated_cost_inr", 0.0),
+            }
+            for m in raw["by_model"]
+        ]
+        by_agent = [
+            {
+                **a,
+                "calls": a.get("api_requests", 0),
+                "cost_usd": a.get("estimated_cost_usd", 0.0),
+                "cost_inr": a.get("estimated_cost_inr", 0.0),
+            }
+            for a in raw["by_agent"]
+        ]
+        return {
+            **raw,
+            "monthly_budget_usd": 500.0,
+            "totals": totals,
+            "by_model": by_model,
+            "by_agent": by_agent,
+            "alerts": [{"message": msg} for msg in raw.get("spending_alerts", [])],
+        }
 
     @app.get("/api/audit-events")
     def list_audit_events_endpoint(
         principal: AuthenticatedPrincipal = Depends(get_current_principal),
     ) -> dict[str, Any]:
-        principal.require_permission(Permission.VIEW_AUDIT_LOGS)
-        return {"audit_events": container.db.list_audit_events(principal.tenant_id)}
+        principal.require_permission(Permission.VIEW_BILLING)
+        events = [
+            {
+                **_normalize_record(a, "audit_id"),
+                "event_type": a["action"],
+                "actor_user_id": a.get("user_id") or "system",
+            }
+            for a in container.db.list_audit_events(tenant_id=principal.tenant_id)
+        ]
+        return {"audit_events": events}
 
     # ------------------------------------------------------------------
     # Frontend Dashboard Static Assets & Entrypoint

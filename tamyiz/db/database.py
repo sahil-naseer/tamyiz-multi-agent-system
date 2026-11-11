@@ -128,6 +128,13 @@ class PlatformDatabase:
             ).fetchone()
             return dict(row) if row else None
 
+    def get_tenant_by_slug(self, slug: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM tenants WHERE slug = ?", ((slug or "").strip().lower(),)
+            ).fetchone()
+            return dict(row) if row else None
+
     def list_tenants(self) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
@@ -294,6 +301,95 @@ class PlatformDatabase:
                 (tenant_id,),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def get_conversation(self, *, tenant_id: str, conversation_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM conversations WHERE conversation_id = ?",
+                (conversation_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"Conversation '{conversation_id}' not found.")
+            if row["tenant_id"] != tenant_id:
+                raise TenantAccessDeniedError("Cross-tenant conversation read denied.")
+            return dict(row)
+
+    def delete_conversation(self, *, tenant_id: str, conversation_id: str) -> bool:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT tenant_id FROM conversations WHERE conversation_id = ?",
+                (conversation_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            if row["tenant_id"] != tenant_id:
+                raise TenantAccessDeniedError("Cross-tenant conversation delete denied.")
+            conn.execute(
+                "DELETE FROM conversation_messages WHERE conversation_id = ? AND tenant_id = ?",
+                (conversation_id, tenant_id),
+            )
+            conn.execute(
+                "DELETE FROM conversations WHERE conversation_id = ? AND tenant_id = ?",
+                (conversation_id, tenant_id),
+            )
+            return True
+
+    def get_knowledge_base(self, *, tenant_id: str, kb_id: str) -> dict[str, Any]:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM knowledge_bases WHERE kb_id = ?",
+                (kb_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"Knowledge base '{kb_id}' not found.")
+            if row["tenant_id"] != tenant_id:
+                raise TenantAccessDeniedError("Cross-tenant knowledge base access denied.")
+            return dict(row)
+
+    def upsert_integration(
+        self,
+        *,
+        tenant_id: str,
+        provider_type: str,
+        is_enabled: bool,
+        config: dict[str, Any],
+    ) -> dict[str, Any]:
+        cid = f"int_{uuid.uuid4().hex[:12]}"
+        now = utc_now_iso()
+        cfg_json = json.dumps(config or {}, sort_keys=True)
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO integration_configs (
+                    config_id, tenant_id, provider_type, is_enabled, config_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(tenant_id, provider_type) DO UPDATE SET
+                    is_enabled = excluded.is_enabled,
+                    config_json = excluded.config_json,
+                    updated_at = excluded.updated_at
+                """,
+                (cid, tenant_id, provider_type, 1 if is_enabled else 0, cfg_json, now),
+            )
+            row = conn.execute(
+                "SELECT * FROM integration_configs WHERE tenant_id = ? AND provider_type = ?",
+                (tenant_id, provider_type),
+            ).fetchone()
+            res = dict(row)
+            res["config"] = json.loads(res.get("config_json") or "{}")
+            return res
+
+    def list_integrations(self, *, tenant_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM integration_configs WHERE tenant_id = ? ORDER BY updated_at DESC",
+                (tenant_id,),
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["config"] = json.loads(d.get("config_json") or "{}")
+                out.append(d)
+            return out
 
     def purge_expired_conversations(self, *, tenant_id: str) -> int:
         now = utc_now_iso()

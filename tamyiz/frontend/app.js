@@ -786,3 +786,4 @@ window.addEventListener("DOMContentLoaded", () => {
     bootstrapDashboard();
   }
 });
+

@@ -12,3 +12,4 @@ CREATE EXTENSION IF NOT EXISTS vector;
 -- ALTER TABLE documents ENABLE ROW LEVEL SECURITY;
 -- CREATE POLICY tenant_isolation_documents ON documents
 --   USING (tenant_id = current_setting('app.current_tenant_id', true));
+

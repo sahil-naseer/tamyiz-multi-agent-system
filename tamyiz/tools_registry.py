@@ -507,28 +507,17 @@ class ToolRegistry:
                 "results": [],
                 "context_block": "No tenant knowledge base is bound to this session.",
             }
-        chunks = self.knowledge_service.retrieve(
+        rag_res = self.knowledge_service.format_rag_context(
             tenant_id=self.tenant_id,
             query=cleaned,
             top_k=5,
         )
-        context_block = self.knowledge_service.format_retrieval_context(chunks)
         return {
-            "status": "success",
+            "status": rag_res["status"],
             "query": cleaned,
-            "matches_count": len(chunks),
-            "results": [
-                {
-                    "document_id": c.document_id,
-                    "filename": c.filename,
-                    "chunk_index": c.chunk_index,
-                    "similarity": c.similarity,
-                    "page_or_section": c.page_or_section,
-                    "injection_warning": c.injection_warning,
-                }
-                for c in chunks
-            ],
-            "context_block": scrub_secrets(context_block),
+            "matches_count": len(rag_res["results"]),
+            "results": rag_res["results"],
+            "context_block": scrub_secrets(rag_res["formatted_context"]),
         }
 
     def queue_external_communication(
@@ -544,16 +533,17 @@ class ToolRegistry:
         if not cleaned_recipient:
             raise ValueError("Recipient is required for external communication.")
         if self.approval_service is not None and self.tenant_id and self.user_id:
-            record = self.approval_service.request_approval(
+            record = self.approval_service.create_approval_request(
                 tenant_id=self.tenant_id,
                 requested_by_user_id=self.user_id,
+                agent_name="communication_agent",
                 action_type=cleaned_channel,
                 target=cleaned_recipient,
-                payload={"subject": subject, "body": scrub_secrets(body)},
+                payload={"subject": subject, "body": scrub_secrets(body), "message": scrub_secrets(body)},
             )
             return {
                 "status": "approval_queued",
-                "approval_id": record["id"],
+                "approval_id": record["approval_id"],
                 "channel": cleaned_channel,
                 "recipient": cleaned_recipient,
             }

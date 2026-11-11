@@ -3,3 +3,4 @@
 from .database import PlatformDatabase, TenantAccessDeniedError
 
 __all__ = ["PlatformDatabase", "TenantAccessDeniedError"]
+

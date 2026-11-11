@@ -424,3 +424,4 @@ class KnowledgeBaseService:
             "results": results,
             "formatted_context": "\n\n".join(blocks),
         }
+

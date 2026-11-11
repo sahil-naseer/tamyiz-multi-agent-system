@@ -293,3 +293,4 @@ class ApprovalService:
                 r["provider_type"]: json.loads(r["config_json"] or "{}")
                 for r in rows
             }
+

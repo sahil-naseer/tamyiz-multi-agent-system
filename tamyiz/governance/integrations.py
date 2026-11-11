@@ -163,3 +163,4 @@ class ExternalApiWebhookAdapter:
                 "status_code": resp.status_code,
                 "body_preview": scrub_secrets(resp.text[:1000]),
             }
+

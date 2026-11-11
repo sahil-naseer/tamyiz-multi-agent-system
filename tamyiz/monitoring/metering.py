@@ -56,6 +56,17 @@ class ModelPricingRegistry:
     def register_pricing(self, pricing: ModelPricing) -> None:
         self._rates.insert(0, pricing)
 
+    def list_pricing(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "model_name": r.model_prefix,
+                "input_usd_per_1m": r.input_usd_per_1m,
+                "output_usd_per_1m": r.output_usd_per_1m,
+                "cached_input_usd_per_1m": r.cached_input_usd_per_1m,
+            }
+            for r in self._rates
+        ]
+
     def get_pricing(self, model_name: str) -> ModelPricing:
         cleaned = (model_name or "").strip().lower()
         for entry in self._rates:
@@ -95,9 +106,54 @@ class UsageMeteringService:
         self,
         db: PlatformDatabase,
         pricing_registry: ModelPricingRegistry | None = None,
+        settings: Any | None = None,
     ) -> None:
         self.db = db
         self.pricing = pricing_registry or ModelPricingRegistry()
+        self.settings = settings
+
+    def record_task_turns(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        task_id: str,
+        turns: list[UsageTurnRecord],
+    ) -> dict[str, Any]:
+        tot_in = 0
+        tot_out = 0
+        tot_cached = 0
+        tot_tokens = 0
+        tot_usd = 0.0
+        tot_inr = 0.0
+        for turn in turns:
+            rec = self.record_turn_usage(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                task_id=task_id,
+                turn=turn,
+            )
+            tot_in += int(rec["input_tokens"])
+            tot_out += int(rec["output_tokens"])
+            tot_cached += int(rec["cached_tokens"])
+            tot_tokens += int(rec["total_tokens"])
+            tot_usd += float(rec["estimated_cost_usd"])
+            tot_inr += float(rec["estimated_cost_inr"])
+
+        max_tokens = getattr(self.settings, "max_task_tokens", 250_000) if self.settings else 250_000
+        max_usd = getattr(self.settings, "max_task_budget_usd", 25.0) if self.settings else 25.0
+        if tot_tokens > max_tokens or tot_usd > max_usd:
+            raise TaskBudgetExceededError(
+                f"Task exceeded budget limits (tokens={tot_tokens}/{max_tokens}, usd=${tot_usd:.4f}/${max_usd:.2f})."
+            )
+        return {
+            "input_tokens": tot_in,
+            "output_tokens": tot_out,
+            "cached_tokens": tot_cached,
+            "total_tokens": tot_tokens,
+            "cost_usd": round(tot_usd, 6),
+            "cost_inr": round(tot_inr, 4),
+        }
 
     def record_turn_usage(
         self,

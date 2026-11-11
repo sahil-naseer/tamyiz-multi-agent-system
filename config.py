@@ -52,7 +52,26 @@ class TamyizSettings:
     environment: str = "development"
     database_url: str = f"sqlite:///{PROJECT_ROOT / 'storage' / 'tamyiz_platform.db'}"
     storage_root: Path = PROJECT_ROOT / "storage"
+    database_path: Path = PROJECT_ROOT / "storage" / "tamyiz_platform.db"
+    uploads_dir: Path = PROJECT_ROOT / "storage" / "uploads"
+    google_api_key: str = ""
+    jwt_secret_key: str = "tamyiz-dev-hmac-secret-key-change-in-production-2026"
+    access_token_ttl_minutes: int = 480
+    rate_limit_requests_per_minute: int = 120
+    max_task_budget_usd: float = 25.0
+    cors_allowed_origins: tuple[str, ...] = ("http://localhost:8000", "http://127.0.0.1:8000")
     authorized_dirs: tuple[Path, ...] = field(default_factory=lambda: (PROJECT_ROOT,))
+
+    @property
+    def active_api_key(self) -> str:
+        if self.google_api_key and self.google_api_key not in _PLACEHOLDER_KEYS:
+            return self.google_api_key
+        env_key = (os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY") or "").strip()
+        return "" if env_key in _PLACEHOLDER_KEYS else env_key
+
+    @property
+    def use_vertex_ai(self) -> bool:
+        return self.use_vertexai
 
 
 def load_environment(env_file: Path | None = None) -> None:

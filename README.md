@@ -1,73 +1,78 @@
-# Tamyiz Multi-Agent Intelligence System
+# TAMYIZ Multi-Agent Intelligence Platform (v2.0 SaaS Edition)
 
-An intelligent multi-agent AI platform built with **Python**, **Google's official Agent Development Kit (`google-adk`)**, and **Gemini models**, featuring **dynamic task routing**, **permission-gated tool selection**, and **configurable Gemini model routing with fallbacks**.
+An enterprise-grade, multi-tenant AI agent SaaS platform built with **Google's Official Agent Development Kit (`google-adk`)**, **Gemini Models**, **FastAPI**, **Tenant-Isolated Vector RAG**, **Human-in-the-Loop Action Governance**, and **Real-Time Token & Multi-Currency (USD / INR) Cost Telemetry**.
 
-## Architecture
+---
 
-```
-User Request (Terminal CLI)
-        │
-        ▼
-┌───────────────────────────────────────────────────────────┐
-│               Intelligent Task Router                     │  tamyiz/router.py
-│  • Detects Category (8 types) & Complexity                │  tamyiz/model_router.py
-│  • Selects Minimal Specialist Agents & Execution Mode     │  tamyiz/tools_registry.py
-│  • Routes Gemini Model Tier (Fast / Flash / Pro + Fallback│
-│  • Assigns Only Required Tools per Agent                  │
-└───────────────────────────┬───────────────────────────────┘
-                            │
-                            ▼
-┌───────────────────────────────────────────────────────────┐
-│                    Coordinator Agent                      │  tamyiz/agents/coordinator.py
-│           (`tamyiz_coordinator` — LlmAgent)               │
-└──┬───────────────┬───────────────┬──────────────┬─────────┘
-   │               │               │              │
-   ▼               ▼               ▼              ▼
-┌──────────┐ ┌──────────┐ ┌──────────────┐ ┌─────────────────────────┐
-│ Research │ │ Analysis │ │Report Writer │ │ Extensible Specialists  │
-│  Agent   │ │  Agent   │ │    Agent     │ │ • coding_agent          │
-└──────────┘ └──────────┘ └──────────────┘ │ • document_agent        │
-                                           │ • data_analyst_agent    │
-                                           │ • fact_checker_agent    │
-                                           └─────────────────────────┘
-```
+## 1. Architecture Overview
 
-### Key Capabilities
+- **Coordinator & 10 Specialist Agents (`google-adk`)**:
+  - `tamyiz_coordinator` (Root Orchestrator)
+  - `research_agent` (Live Google Search, URL Context, Google Maps grounding)
+  - `knowledge_agent` (Tenant-isolated RAG retrieval with `<untrusted_data>` prompt-injection shields)
+  - `analysis_agent` (Strategic, competitor, risk, and synthesis evaluation)
+  - `report_writer_agent` (Citation-backed executive report generation)
+  - `coding_agent` (Software synthesis, debugging & sandboxed verification)
+  - `document_agent` (Local authorized PDF, DOCX, CSV, JSON, MD, TXT analysis)
+  - `data_analyst_agent` (Quantitative Python calculation & read-only SQLite queries)
+  - `fact_checker_agent` (Source and assumption verification)
+  - `execution_agent` (Governed business operations & API execution)
+  - `communication_agent` (Approval-gated outbound Email & WhatsApp preparation)
+- **Multi-Tenant Isolation (`PlatformDatabase`)**:
+  - Every table (`tenants`, `users`, `conversations`, `conversation_messages`, `tasks`, `knowledge_bases`, `documents`, `document_chunks`, `approval_requests`, `integration_configs`, `usage_records`, `audit_events`) enforces `tenant_id` scoping. Cross-tenant queries raise `TenantAccessDeniedError` (HTTP `403`).
+- **Authentication & 4-Tier RBAC**:
+  - PBKDF2-HMAC-SHA256 password hashing (260,000 iterations), HMAC-SHA256 signed stateless session tokens, sliding-window rate limiting, and granular permissions across `platform_admin`, `org_admin`, `manager`, and `standard_user`.
+- **Human-in-the-Loop Governance & Honest External Integrations**:
+  - Outbound Email (SMTP), WhatsApp Cloud API, and Webhook/CRM actions require explicit `manager` or `org_admin` approval (`PENDING` -> `APPROVED` -> `EXECUTED` / `APPROVED_NOT_CONFIGURED`). Unconfigured adapters honestly report `not_configured` and never fake delivery.
 
-1. **Intelligent Task Router** (`tamyiz/router.py`):
-   - Classifies requests into 8 categories: `Web research`, `Business analysis`, `Data analysis`, `Mathematical calculations`, `Document and PDF analysis`, `Coding and debugging`, `Content generation`, and `General questions`.
-   - Chooses `direct`, `single_specialist`, `sequential`, or `parallel` execution modes and avoids unnecessary agent/tool calls.
+---
 
-2. **Dynamic Tool Registry & Safety Guardrails** (`tamyiz/tools_registry.py` & `tamyiz/callbacks.py`):
-   - Registered tools with input validation and permission levels (`read_only`, `sandboxed_execution`, `requires_approval`):
-     - `google_search` (ADK `GoogleSearchTool`)
-     - `url_context` (ADK `UrlContextTool`)
-     - `google_maps` (ADK `GoogleMapsGroundingTool`)
-     - `python_code_execution` (`execute_python_code` — isolated subprocess with timeout and secret scrubbing)
-     - `document_pdf_reader` (`read_project_document` — restricted to authorized project directories)
-     - `file_search` (`search_project_files` — restricted to authorized project directories)
-     - `database_query` (`query_sqlite_readonly` — read-only `SELECT` validation)
-     - `consequential_action` (`perform_consequential_action` — gated by mandatory human approval via ADK `before_tool_callback`)
-
-3. **Dynamic Gemini Model Routing & Fallbacks** (`tamyiz/model_router.py` & `config.py`):
-   - Configurable via environment variables (`TAMYIZ_MODEL_FAST`, `TAMYIZ_MODEL_ROUTINE`, `TAMYIZ_MODEL_PRO`, `TAMYIZ_MODEL_CODING`, `TAMYIZ_MODEL_REVIEW`, `TAMYIZ_FALLBACK_MODELS`).
-   - Checks model availability and automatically falls back through `TAMYIZ_FALLBACK_MODELS` on unavailable models (`404`), quota limits (`429`), or service errors (`503`).
-
-4. **Execution Transparency** (`tamyiz/runner.py` & `main.py`):
-   - Displays detected category, complexity, execution mode, selected agents, selected Gemini models, selected tools, concise selection reasons, actual tool execution status, grounded source URLs, and fallback/error records.
-
-## Running Tests
-
-```bash
-cd /Users/sahil/AGENTS/tamyiz_multi_agent_system
-.venv/bin/python -W default -m unittest discover -s tests -v
-```
-
-## Running the CLI
+## 2. Quickstart & Setup
 
 ```bash
 cd /Users/sahil/AGENTS/tamyiz_multi_agent_system
 cp .env.example .env
-# Add GOOGLE_API_KEY to .env
-.venv/bin/python main.py --demo --show-stages
+# Edit .env and set GOOGLE_API_KEY=<your_gemini_api_key>
 ```
+
+### Run the Multi-Tenant SaaS Web Dashboard & FastAPI Server
+
+```bash
+.venv/bin/python main.py --serve --host 127.0.0.1 --port 8000
+# Or directly with uvicorn:
+.venv/bin/uvicorn tamyiz.api.server:app --host 127.0.0.1 --port 8000
+```
+
+Open `http://127.0.0.1:8000` in your browser.
+
+**Seeded Local Demo Accounts (`tamyiz-enterprise-hq`)**:
+| Role | Email | Password |
+| :--- | :--- | :--- |
+| `platform_admin` | `admin@tamyiz.local` | `TamyizAdmin!2026` |
+| `org_admin` | `org@tamyiz.local` | `TamyizOrg!2026` |
+| `manager` | `manager@tamyiz.local` | `TamyizMgr!2026` |
+| `standard_user` | `analyst@tamyiz.local` | `TamyizUser!2026` |
+
+### Run the Terminal CLI
+
+```bash
+# Single task with intermediate stage inspection and Markdown export
+.venv/bin/python main.py --task "Calculate 450 * 12 + 380 and explain the result" --show-stages --save
+
+# Interactive CLI loop
+.venv/bin/python main.py
+```
+
+---
+
+## 3. Running Automated Tests
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+---
+
+## 4. Cloud Run Deployment
+
+See [deploy/Dockerfile](deploy/Dockerfile), [deploy/cloudrun.yaml](deploy/cloudrun.yaml), and [.github/workflows/ci_deploy.yml](.github/workflows/ci_deploy.yml).

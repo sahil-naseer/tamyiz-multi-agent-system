@@ -76,6 +76,26 @@ class TamyizRunResult:
     usage_turns: list[UsageTurnRecord] = field(default_factory=list)
     routing_decision: RoutingDecision | None = None
 
+    @property
+    def executed_agents(self) -> list[str]:
+        return list(self.completed_agents)
+
+    @property
+    def executed_tools(self) -> list[str]:
+        return [t.tool_name for t in self.tool_executions if t.status == "executed"]
+
+    @property
+    def analysis_results(self) -> str:
+        return self.analysis_conclusions
+
+    @property
+    def specialist_outputs(self) -> dict[str, str]:
+        return {
+            "research_findings": self.research_findings,
+            "analysis_conclusions": self.analysis_conclusions,
+            "report_draft": self.report_draft,
+        }
+
 
 class TamyizSystemRunner:
     """High-level async runner integrating ADK App/Runner with TaskRouter, ToolRegistry, and ModelRouter."""
@@ -354,3 +374,21 @@ class TamyizSystemRunner:
     async def close(self) -> None:
         """Releases underlying ADK Runner resources."""
         await self._runner.close()
+
+
+async def run_tamyiz_task_async(
+    task: str,
+    *,
+    settings: TamyizSettings | None = None,
+    approve_consequential_actions: bool = False,
+) -> TamyizRunResult:
+    """Convenience helper executing a single task through `TamyizSystemRunner`."""
+    runner = TamyizSystemRunner(
+        settings=settings,
+        approval_callback=(lambda _tool, _args: approve_consequential_actions),
+    )
+    try:
+        return await runner.run_task(task)
+    finally:
+        await runner.close()
+

@@ -297,7 +297,8 @@ class SpecialistSpec:
 class SpecialistRegistry:
     """Registry of specialist agents allowing new specialists to be added modularly."""
 
-    def __init__(self) -> None:
+    def __init__(self, tool_registry: Any | None = None) -> None:
+        self.tool_registry = tool_registry
         self._specs: dict[str, SpecialistSpec] = {}
         self._register_defaults()
 
@@ -338,6 +339,10 @@ class SpecialistRegistry:
     def list_specialists(self) -> list[str]:
         """Returns all registered specialist agent names."""
         return list(self._specs.keys())
+
+    def list_registered_agents(self) -> list[str]:
+        """Alias returning all registered specialist agent names."""
+        return self.list_specialists()
 
     def create(
         self,
