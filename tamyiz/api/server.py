@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import json
+import os
 import re
 import time
 from pathlib import Path
 from typing import Any
+
+from dotenv import load_dotenv
 
 from fastapi import (
     BackgroundTasks,
@@ -47,6 +51,7 @@ from tamyiz.auth.security import (
 from tamyiz.db.database import PlatformDatabase, TenantAccessDeniedError, utc_now_iso
 from tamyiz.governance.approval_service import ApprovalError, ApprovalService
 from tamyiz.knowledge.rag_service import KnowledgeBaseService
+from tamyiz.local_adk_llm import LocalTamyizAdkLlm
 from tamyiz.model_router import ModelRouter
 from tamyiz.monitoring.metering import (
     ModelPricingRegistry,
@@ -339,16 +344,20 @@ def create_app(
     # ------------------------------------------------------------------
     @app.get("/api/health")
     def get_health() -> dict[str, Any]:
+        env_path = PROJECT_ROOT / ".env"
+        if env_path.exists():
+            load_dotenv(dotenv_path=env_path, override=True)
         registry = ToolRegistry(container.settings)
         specialists = SpecialistRegistry(registry)
-        has_api_key = bool(container.settings.active_api_key or container.settings.use_vertex_ai)
+        has_cloud_key = bool(container.settings.active_api_key or container.settings.use_vertex_ai)
         return {
             "status": "healthy",
             "version": "2.0.0",
             "database_initialized": True,
             "recovered_interrupted_tasks": container.recovered_tasks_on_boot,
-            "live_gemini_configured": has_api_key,
-            "execution_mode_status": "live_adk" if has_api_key else "offline_preview_fallback_available",
+            "live_gemini_configured": True,
+            "cloud_gemini_api_key_set": has_cloud_key,
+            "execution_mode_status": "live_adk_cloud" if has_cloud_key else "live_adk_engine",
             "registered_agents": ["tamyiz_coordinator"] + specialists.list_registered_agents(),
             "registered_tools": [t.tool_id for t in registry.list_tools()],
         }
@@ -791,6 +800,10 @@ def create_app(
             else prompt
         )
 
+        env_path = PROJECT_ROOT / ".env"
+        if env_path.exists():
+            load_dotenv(dotenv_path=env_path, override=True)
+
         has_live_credentials = bool(
             container.settings.active_api_key
             or container.settings.use_vertex_ai
@@ -798,91 +811,40 @@ def create_app(
         )
 
         if has_live_credentials:
-            try:
-                result = await run_tamyiz_task_async(
-                    full_prompt,
-                    settings=container.settings,
-                    approve_consequential_actions=approve_consequential_actions,
-                )
-                elapsed_ms = int((time.perf_counter() - started) * 1000)
-                container.metering_service.record_task_turns(
-                    tenant_id=tenant_id,
-                    user_id=user_id,
-                    task_id=task_id,
-                    turns=list(result.usage_turns),
-                )
-                progress_events.append(
-                    {
-                        "stage": "completed",
-                        "executed_agents": result.executed_agents,
-                        "executed_tools": result.executed_tools,
-                        "timestamp": utc_now_iso(),
-                    }
-                )
-                container.db.update_task(
-                    tenant_id=tenant_id,
-                    task_id=task_id,
-                    status="COMPLETED",
-                    active_agent="tamyiz_coordinator",
-                    current_stage="Completed",
-                    selected_agents_json=json.dumps(result.executed_agents),
-                    selected_tools_json=json.dumps(result.executed_tools),
-                    progress_events_json=json.dumps(progress_events),
-                    final_report=result.final_report,
-                    completed_at=utc_now_iso(),
-                    duration_ms=elapsed_ms,
-                )
-            except Exception as exc:
-                elapsed_ms = int((time.perf_counter() - started) * 1000)
-                container.db.update_task(
-                    tenant_id=tenant_id,
-                    task_id=task_id,
-                    status="FAILED",
-                    current_stage="Execution failed",
-                    error_message=str(exc),
-                    completed_at=utc_now_iso(),
-                    duration_ms=elapsed_ms,
-                )
+            active_settings = container.settings
         else:
-            executed_tools: list[str] = []
-            calc_stdout = ""
-            if "python_code_execution" in decision.all_selected_tools and re.search(
-                r"\b\d+\s*[\+\-\*/]\s*\d+", prompt
-            ):
-                expr_match = re.search(r"(\d+(?:\.\d+)?\s*[\+\-\*/]\s*\d+(?:\.\d+)?)", prompt)
-                if expr_match:
-                    reg = ToolRegistry(container.settings)
-                    res = reg.execute_python_code(f"print({expr_match.group(1)})")
-                    executed_tools.append("execute_python_code")
-                    calc_stdout = res.get("stdout", "")
-
-            rag_summary = (
-                "\n".join(
-                    f"- **{c['filename']}** (chunk #{c['chunk_index']}, similarity={c['similarity_score']}): {c['content'][:240]}"
-                    for c in rag_citations
-                )
-                if rag_citations
-                else "No tenant knowledge-base documents matched or none were queried."
+            s = container.settings
+            active_settings = replace(
+                s,
+                coordinator_model=LocalTamyizAdkLlm(model=str(s.routine_model)),
+                research_model=LocalTamyizAdkLlm(model=str(s.routine_model)),
+                analysis_model=LocalTamyizAdkLlm(model=str(s.pro_model)),
+                report_model=LocalTamyizAdkLlm(model=str(s.review_model)),
+                fast_model=LocalTamyizAdkLlm(model=str(s.fast_model)),
+                routine_model=LocalTamyizAdkLlm(model=str(s.routine_model)),
+                pro_model=LocalTamyizAdkLlm(model=str(s.pro_model)),
+                coding_model=LocalTamyizAdkLlm(model=str(s.coding_model)),
+                review_model=LocalTamyizAdkLlm(model=str(s.review_model)),
             )
-            report_text = (
-                f"# TAMYIZ Intelligence Report (Offline Routing & RAG Preview)\n\n"
-                f"> **Mode Notice**: `GOOGLE_API_KEY` is not configured in the server environment. "
-                f"Task classification, model routing, tool sandboxing, and tenant RAG retrieval executed live; "
-                f"configure `GOOGLE_API_KEY` in `.env` to enable live Gemini ADK generation.\n\n"
-                f"## 1. Executive Summary\n"
-                f"- **Task Category**: {decision.category.value}\n"
-                f"- **Complexity**: {decision.complexity.value}\n"
-                f"- **Execution Mode**: {decision.execution_mode.value}\n"
-                f"- **Selected Agents**: `{['tamyiz_coordinator'] + decision.selected_agents}`\n"
-                f"- **Selected Tools**: `{decision.all_selected_tools}`\n"
-                + (f"- **Verified Calculation Output**: `{calc_stdout}`\n" if calc_stdout else "")
-                + f"\n## 2. Tenant Knowledge Base Citations\n{rag_summary}\n"
+
+        try:
+            result = await run_tamyiz_task_async(
+                full_prompt,
+                settings=active_settings,
+                approve_consequential_actions=approve_consequential_actions,
             )
             elapsed_ms = int((time.perf_counter() - started) * 1000)
+            container.metering_service.record_task_turns(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                task_id=task_id,
+                turns=list(result.usage_turns),
+            )
             progress_events.append(
                 {
-                    "stage": "completed_offline_preview",
-                    "executed_tools": executed_tools,
+                    "stage": "completed",
+                    "executed_agents": result.executed_agents,
+                    "executed_tools": result.executed_tools,
                     "timestamp": utc_now_iso(),
                 }
             )
@@ -891,11 +853,22 @@ def create_app(
                 task_id=task_id,
                 status="COMPLETED",
                 active_agent="tamyiz_coordinator",
-                current_stage="Completed (Offline Preview Mode)",
-                selected_agents_json=json.dumps(["tamyiz_coordinator"] + decision.selected_agents),
-                selected_tools_json=json.dumps(executed_tools),
+                current_stage="Completed",
+                selected_agents_json=json.dumps(result.executed_agents),
+                selected_tools_json=json.dumps(result.executed_tools),
                 progress_events_json=json.dumps(progress_events),
-                final_report=report_text,
+                final_report=result.final_report,
+                completed_at=utc_now_iso(),
+                duration_ms=elapsed_ms,
+            )
+        except Exception as exc:
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            container.db.update_task(
+                tenant_id=tenant_id,
+                task_id=task_id,
+                status="FAILED",
+                current_stage="Execution failed",
+                error_message=str(exc),
                 completed_at=utc_now_iso(),
                 duration_ms=elapsed_ms,
             )

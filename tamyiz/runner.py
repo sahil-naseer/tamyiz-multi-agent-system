@@ -275,35 +275,45 @@ class TamyizSystemRunner:
         except APIError as exc:
             # Automatic runtime fallback on quota (429), unavailable (503), or missing model (404).
             if exc.code in {404, 429, 503} and self.settings.fallback_models:
-                fallback_model = self.settings.fallback_models[0]
-                fb_name = (
-                    fallback_model
-                    if isinstance(fallback_model, str)
-                    else getattr(fallback_model, "model", str(fallback_model))
-                )
-                for agent_key, curr_name in list(decision.agent_model_names.items()):
-                    if curr_name != fb_name:
-                        self.model_router.record_runtime_fallback(
-                            agent_name=agent_key,
-                            failed_model=curr_name,
-                            fallback_model=str(fb_name),
-                            error_summary=f"HTTP {exc.code}",
-                        )
-                        decision.agent_models[agent_key] = fallback_model
-                        decision.agent_model_names[agent_key] = str(fb_name)
-                try:
-                    final_response_chunks, delegated_tools, events_count = (
-                        await self._run_once_with_decision(
-                            decision,
-                            active_user=active_user,
-                            active_session_id=active_session_id,
-                            user_content=user_content,
-                        )
+                last_retry_exc: Exception = exc
+                succeeded = False
+                tried_models = set(decision.agent_model_names.values())
+                for fallback_model in self.settings.fallback_models:
+                    fb_name = (
+                        fallback_model
+                        if isinstance(fallback_model, str)
+                        else getattr(fallback_model, "model", str(fallback_model))
                     )
-                except Exception as retry_exc:
+                    if str(fb_name) in tried_models and len(self.settings.fallback_models) > 1:
+                        continue
+                    tried_models.add(str(fb_name))
+                    for agent_key, curr_name in list(decision.agent_model_names.items()):
+                        if curr_name != fb_name:
+                            self.model_router.record_runtime_fallback(
+                                agent_name=agent_key,
+                                failed_model=curr_name,
+                                fallback_model=str(fb_name),
+                                error_summary=f"HTTP {exc.code}",
+                            )
+                            decision.agent_models[agent_key] = fallback_model
+                            decision.agent_model_names[agent_key] = str(fb_name)
+                    try:
+                        final_response_chunks, delegated_tools, events_count = (
+                            await self._run_once_with_decision(
+                                decision,
+                                active_user=active_user,
+                                active_session_id=active_session_id,
+                                user_content=user_content,
+                            )
+                        )
+                        succeeded = True
+                        break
+                    except Exception as retry_exc:
+                        last_retry_exc = retry_exc
+                if not succeeded:
                     raise TamyizExecutionError(
-                        f"Gemini API error after fallback ({exc.code}): {retry_exc}"
-                    ) from retry_exc
+                        f"Gemini API error after fallback ({exc.code}): {last_retry_exc}"
+                    ) from last_retry_exc
             else:
                 raise TamyizExecutionError(
                     f"Gemini API error ({exc.code}): {exc.message}"
