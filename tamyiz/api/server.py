@@ -45,6 +45,7 @@ from tamyiz.auth.security import (
     TokenService,
     detect_prompt_injection,
     hash_password,
+    resolve_public_addresses,
     validate_safe_external_url,
     verify_password,
 )
@@ -70,6 +71,21 @@ DEMO_EMAILS = frozenset(
 )
 
 FRONTEND_DIR = PROJECT_ROOT / "tamyiz" / "frontend"
+
+
+def _redact_config(config: dict[str, Any] | None) -> dict[str, Any]:
+    """Hides stored credentials, at any depth, before a configuration leaves the server."""
+
+    def clean(key: str, value: Any) -> Any:
+        if any(s in key.lower() for s in ("password", "token", "secret", "key", "auth", "credential")):
+            return "[CONFIGURED_REDACTED]" if value else ""
+        if isinstance(value, dict):
+            return {k: clean(str(k), v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [clean("", v) for v in value]
+        return value
+
+    return {k: clean(str(k), v) for k, v in (config or {}).items()}
 
 
 def _normalize_record(rec: dict[str, Any] | None, id_field: str) -> dict[str, Any]:
@@ -336,13 +352,10 @@ def create_app(
     # ------------------------------------------------------------------
     def get_current_principal(
         authorization: str | None = Header(default=None),
-        access_token: str | None = Query(default=None),
     ) -> AuthenticatedPrincipal:
         token_str = ""
         if authorization and authorization.lower().startswith("bearer "):
             token_str = authorization[7:].strip()
-        elif access_token:
-            token_str = access_token.strip()
         if not token_str:
             raise AuthenticationError("Missing Bearer authentication token.")
         principal = container.token_service.verify_token(token_str)
@@ -366,9 +379,9 @@ def create_app(
             "version": "2.0.0",
             "database_initialized": True,
             "recovered_interrupted_tasks": container.recovered_tasks_on_boot,
-            "live_gemini_configured": True,
+            "live_gemini_configured": has_cloud_key,
             "cloud_gemini_api_key_set": has_cloud_key,
-            "execution_mode_status": "live_adk_cloud" if has_cloud_key else "live_adk_engine",
+            "execution_mode_status": "live_adk_cloud" if has_cloud_key else "offline_scripted",
             "registered_agents": ["tamyiz_coordinator"] + specialists.list_registered_agents(),
             "registered_tools": [t.tool_id for t in registry.list_tools()],
         }
@@ -1205,13 +1218,10 @@ def create_app(
         configs = container.db.list_integrations(tenant_id=principal.tenant_id)
         sanitized = []
         for item in configs:
-            cfg = dict(item.get("config", {}))
-            for k in list(cfg.keys()):
-                if any(s in k.lower() for s in ("password", "token", "secret", "key")):
-                    cfg[k] = "[CONFIGURED_REDACTED]" if cfg[k] else ""
+            cfg = _redact_config(item.get("config", {}))
             sanitized.append(
                 {
-                    "id": item["config_id"],
+                    "id": item["integration_id"],
                     "provider": item["provider_type"],
                     "enabled": bool(item["is_enabled"]),
                     "config": cfg,
@@ -1227,6 +1237,8 @@ def create_app(
         principal.require_permission(Permission.MANAGE_INTEGRATIONS)
         if req.provider == "webhook" and req.config.get("webhook_url"):
             validate_safe_external_url(str(req.config["webhook_url"]), resolve_dns=True)
+        if req.provider == "email" and req.config.get("smtp_host"):
+            resolve_public_addresses(str(req.config["smtp_host"]))
         saved = container.db.upsert_integration(
             tenant_id=principal.tenant_id,
             provider_type=req.provider,
@@ -1238,15 +1250,15 @@ def create_app(
             user_id=principal.user_id,
             action="integration.configured",
             resource_type="integration",
-            resource_id=saved["config_id"],
+            resource_id=saved["integration_id"],
             details={"provider": req.provider, "enabled": req.enabled},
         )
         return {
             "integration": {
-                "id": saved["config_id"],
+                "id": saved["integration_id"],
                 "provider": saved["provider_type"],
                 "enabled": bool(saved["is_enabled"]),
-                "config": saved["config"],
+                "config": _redact_config(saved["config"]),
             }
         }
 

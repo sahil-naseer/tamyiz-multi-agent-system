@@ -517,14 +517,15 @@ class ToolRegistry:
         target: str,
         payload: str = "",
     ) -> dict[str, Any]:
-        """Executes a consequential external action after human-in-the-loop approval."""
+        """Records an approved request. No integration is attached, so nothing is carried out."""
         cleaned_action = (action_type or "").strip().lower()
         cleaned_target = (target or "").strip()
         if not cleaned_action or not cleaned_target:
             raise ValueError("Both action_type and target are required.")
 
         return {
-            "status": "executed_after_approval",
+            "status": "not_executed",
+            "note": "Approved, but no integration performs this action. Nothing was done.",
             "action_type": cleaned_action,
             "target": cleaned_target,
             "payload_summary": scrub_secrets(payload[:200]),
@@ -562,7 +563,7 @@ class ToolRegistry:
         subject: str = "",
         body: str = "",
     ) -> dict[str, Any]:
-        """Queues or executes an external communication under human approval governance."""
+        """Queues an external communication for human approval. It never sends by itself."""
         cleaned_channel = (channel or "send_email").strip().lower()
         cleaned_recipient = (recipient or "").strip()
         if not cleaned_recipient:
@@ -583,7 +584,8 @@ class ToolRegistry:
                 "recipient": cleaned_recipient,
             }
         return {
-            "status": "executed_after_approval",
+            "status": "not_sent",
+            "note": "No approval service is available here. Nothing was sent.",
             "channel": cleaned_channel,
             "recipient": cleaned_recipient,
             "subject": scrub_secrets(subject[:120]),

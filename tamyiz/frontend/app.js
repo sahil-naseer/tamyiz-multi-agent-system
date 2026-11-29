@@ -128,8 +128,8 @@ async function bootstrapDashboard() {
 
     const enginePill = document.getElementById("engine-status-pill");
     enginePill.textContent = health.live_gemini_configured
-      ? "ADK Live Gemini Active"
-      : "ADK Offline Preview Ready";
+      ? "Gemini connected"
+      : "Offline demo: scripted replies";
 
     await refreshOverview();
     await loadConversationsAndKBsForWorkspace();

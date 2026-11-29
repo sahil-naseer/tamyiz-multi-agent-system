@@ -247,12 +247,12 @@ class ApprovalService:
                 final_status = "EXECUTED" if result.get("executed") else "APPROVED_VALIDATED"
             else:
                 result = {
-                    "status": "approved_and_logged",
+                    "status": "not_executed",
                     "action_type": action_type,
                     "target": target,
-                    "note": "Action approved by authorized user and recorded in governance log.",
+                    "note": "Approved and logged. No integration performs this action, so nothing was done.",
                 }
-                final_status = "EXECUTED"
+                final_status = "APPROVED_NOT_CONFIGURED"
         except Exception as exc:
             final_status = "FAILED"
             result = {"status": "failed", "error": str(exc)}
