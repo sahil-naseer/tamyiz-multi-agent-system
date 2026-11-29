@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import smtplib
+import socket
+import ssl
 from email.message import EmailMessage
 from typing import Any
 
@@ -11,6 +13,22 @@ import httpx
 
 from tamyiz.auth.security import resolve_public_addresses, validate_safe_external_url
 from tamyiz.tools_registry import scrub_secrets
+
+
+class _PinnedSMTP(smtplib.SMTP_SSL):
+    """SMTP over TLS that connects to an already checked address and verifies the host's certificate."""
+
+    def __init__(self, host: str, port: int, address: str, timeout: float) -> None:
+        self._address = address
+        super().__init__(host, port, timeout=timeout, context=ssl.create_default_context())
+
+    def _get_socket(self, host: str, port: int, timeout: float) -> socket.socket:
+        raw = socket.create_connection((self._address, port), timeout)
+        try:
+            return self.context.wrap_socket(raw, server_hostname=host)
+        except BaseException:
+            raw.close()
+            raise
 
 
 class EmailIntegrationAdapter:
@@ -57,7 +75,7 @@ class EmailIntegrationAdapter:
 
         host = str(self.config["smtp_host"])
         port = int(self.config.get("smtp_port", 465))
-        with smtplib.SMTP_SSL(host, port, timeout=10.0) as server:
+        with _PinnedSMTP(host, port, resolve_public_addresses(host)[0], 10.0) as server:
             server.login(str(self.config["smtp_user"]), str(self.config["smtp_password"]))
             server.send_message(msg)
 

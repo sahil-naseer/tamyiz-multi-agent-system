@@ -358,18 +358,17 @@ class PlatformDatabase:
         now = utc_now_iso()
         cfg_json = json.dumps(config or {}, sort_keys=True)
         with self.connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO integration_configs (
-                    config_id, tenant_id, provider_type, is_enabled, config_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(tenant_id, provider_type) DO UPDATE SET
-                    is_enabled = excluded.is_enabled,
-                    config_json = excluded.config_json,
-                    updated_at = excluded.updated_at
-                """,
-                (cid, tenant_id, provider_type, 1 if is_enabled else 0, cfg_json, now),
+            updated = conn.execute(
+                "UPDATE integration_configs SET is_enabled = ?, config_json = ?, updated_at = ? "
+                "WHERE tenant_id = ? AND provider_type = ?",
+                (1 if is_enabled else 0, cfg_json, now, tenant_id, provider_type),
             )
+            if updated.rowcount == 0:
+                conn.execute(
+                    "INSERT INTO integration_configs (integration_id, tenant_id, provider_type, "
+                    "name, is_enabled, config_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (cid, tenant_id, provider_type, provider_type, 1 if is_enabled else 0, cfg_json, now),
+                )
             row = conn.execute(
                 "SELECT * FROM integration_configs WHERE tenant_id = ? AND provider_type = ?",
                 (tenant_id, provider_type),

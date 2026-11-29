@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,8 @@ DEFAULT_ROUTINE_MODEL = "gemini-3.8-flash"
 DEFAULT_PRO_MODEL = "gemini-3-pro-preview"
 DEFAULT_FALLBACK_CHAIN = ("gemini-3.8-flash", "gemini-2.5-flash")
 
+DEFAULT_CORS_ORIGINS = ("http://localhost:8000", "http://127.0.0.1:8000")
+DEFAULT_DATABASE_PATH = PROJECT_ROOT / "storage" / "tamyiz_platform.db"
 LOCAL_ENVIRONMENTS = frozenset({"development", "test"})
 
 _PLACEHOLDER_KEYS = {
@@ -52,16 +55,15 @@ class TamyizSettings:
     max_task_tokens: int = 250_000
     usd_to_inr_rate: float = 84.50
     environment: str = "development"
-    database_url: str = f"sqlite:///{PROJECT_ROOT / 'storage' / 'tamyiz_platform.db'}"
     storage_root: Path = PROJECT_ROOT / "storage"
-    database_path: Path = PROJECT_ROOT / "storage" / "tamyiz_platform.db"
+    database_path: Path = DEFAULT_DATABASE_PATH
     uploads_dir: Path = PROJECT_ROOT / "storage" / "uploads"
     google_api_key: str = ""
     jwt_secret_key: str = ""
     access_token_ttl_minutes: int = 480
     rate_limit_requests_per_minute: int = 120
     max_task_budget_usd: float = 25.0
-    cors_allowed_origins: tuple[str, ...] = ("http://localhost:8000", "http://127.0.0.1:8000")
+    cors_allowed_origins: tuple[str, ...] = DEFAULT_CORS_ORIGINS
     authorized_dirs: tuple[Path, ...] = field(default_factory=lambda: (PROJECT_ROOT,))
 
     @property
@@ -118,6 +120,24 @@ def validate_credentials() -> None:
         )
 
 
+def parse_database_path(url: str) -> Path:
+    """Turns TAMYIZ_DATABASE_URL into a file path. Only SQLite is supported."""
+    if not url:
+        return DEFAULT_DATABASE_PATH
+    if not url.startswith("sqlite:///") or not url.removeprefix("sqlite:///"):
+        raise ConfigurationError("TAMYIZ_DATABASE_URL must look like sqlite:///path/to/file.db.")
+    return (PROJECT_ROOT / url.removeprefix("sqlite:///")).resolve()
+
+
+def parse_cors_origins(raw: str) -> tuple[str, ...]:
+    """Turns TAMYIZ_CORS_ORIGINS into exact origins. Wildcards are refused: credentials are allowed."""
+    origins = tuple(o.strip().rstrip("/") for o in raw.split(",") if o.strip())
+    for origin in origins:
+        if not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:\d+)?", origin):
+            raise ConfigurationError(f"TAMYIZ_CORS_ORIGINS has an invalid origin: '{origin}'.")
+    return origins or DEFAULT_CORS_ORIGINS
+
+
 def load_settings(*, require_credentials: bool = True) -> TamyizSettings:
     """Loads and validates Tamyiz settings from environment variables."""
     load_environment()
@@ -166,8 +186,6 @@ def load_settings(*, require_credentials: bool = True) -> TamyizSettings:
         usd_to_inr = 84.50
 
     env_name = os.getenv("TAMYIZ_ENV", "development").strip().lower() or "development"
-    default_db = f"sqlite:///{PROJECT_ROOT / 'storage' / 'tamyiz_platform.db'}"
-    db_url = os.getenv("TAMYIZ_DATABASE_URL", default_db).strip() or default_db
 
     return TamyizSettings(
         coordinator_model=os.getenv("TAMYIZ_COORDINATOR_MODEL", routine_model).strip() or routine_model,
@@ -187,7 +205,8 @@ def load_settings(*, require_credentials: bool = True) -> TamyizSettings:
         usd_to_inr_rate=max(1.0, usd_to_inr),
         environment=env_name,
         jwt_secret_key=os.getenv("TAMYIZ_AUTH_SECRET_KEY", "").strip(),
-        database_url=db_url,
+        database_path=parse_database_path(os.getenv("TAMYIZ_DATABASE_URL", "").strip()),
+        cors_allowed_origins=parse_cors_origins(os.getenv("TAMYIZ_CORS_ORIGINS", "")),
         storage_root=PROJECT_ROOT / "storage",
         authorized_dirs=(PROJECT_ROOT,),
     )
