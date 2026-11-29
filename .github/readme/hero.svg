@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="275" viewBox="0 0 920 275" role="img" aria-label="TAMYIZ Multi-Agent System — 10 Google ADK Specialists">
+  <defs>
+    <radialGradient id="ma-aura" cx="76%" cy="48%" r="44%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#0b1020" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="ma-glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="2.0" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <clipPath id="ma-clip"><rect x="0.5" y="0.5" width="919" height="274" rx="14"/></clipPath>
+  </defs>
+  <style>
+    .eyebrow { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; font-weight: 600; fill: #38bdf8; letter-spacing: 1.6px; }
+    .title { font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 36px; font-weight: 800; fill: #f1f5f9; letter-spacing: -0.6px; }
+    .sub { font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 14px; fill: #94a3b8; }
+    .pill { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 10.5px; font-weight: 700; fill: #38bdf8; letter-spacing: 0.9px; }
+  </style>
+  <g clip-path="url(#ma-clip)">
+    <rect width="920" height="275" fill="#0b1020"/>
+    <rect width="920" height="275" fill="url(#ma-aura)"/>
+    <polygon points="691.70,46.35 935.30,168.15 732.30,269.65 488.70,147.85" fill="#0d1428" stroke="#273459" stroke-width="1.0"/>
+    <path id="ma-r1" d="M 584.4 150.85 L 712.0 156.65 L 700.4 92.85" fill="none" stroke="#38bdf8" stroke-width="1.6" stroke-opacity="0.65"/>
+    <path id="ma-r2" d="M 712.0 156.65 L 839.6 162.45" fill="none" stroke="#38bdf8" stroke-width="1.6" stroke-opacity="0.65"/>
+    <path id="ma-r3" d="M 712.0 156.65 L 723.6 220.45" fill="none" stroke="#22c55e" stroke-width="1.6" stroke-opacity="0.65"/>
+    <polygon points="729.40,59.10 700.40,73.60 700.40,108.70 729.40,94.20" fill="#131b31" stroke="#273459" stroke-width="0.7"/>
+    <polygon points="671.40,59.10 700.40,73.60 700.40,108.70 671.40,94.20" fill="#0f1629" stroke="#273459" stroke-width="0.7"/>
+    <polygon points="700.40,44.60 729.40,59.10 700.40,73.60 671.40,59.10" fill="#192340" stroke="#273459" stroke-width="0.7"/>
+    <polygon points="724.76,56.40 700.40,68.58 700.40,71.28 724.76,59.10" fill="#0284c7"/>
+    <polygon points="676.04,56.40 700.40,68.58 700.40,71.28 676.04,59.10" fill="#0369a1"/>
+    <polygon points="700.40,44.22 724.76,56.40 700.40,68.58 676.04,56.40" fill="#38bdf8"/>
+    <polygon points="868.60,123.30 839.60,137.80 839.60,178.30 868.60,163.80" fill="#131b31" stroke="#273459" stroke-width="0.7"/>
+    <polygon points="810.60,123.30 839.60,137.80 839.60,178.30 810.60,163.80" fill="#0f1629" stroke="#273459" stroke-width="0.7"/>
+    <polygon points="839.60,108.80 868.60,123.30 839.60,137.80 810.60,123.30" fill="#192340" stroke="#273459" stroke-width="0.7"/>
+    <polygon points="863.96,120.60 839.60,132.78 839.60,135.48 863.96,123.30" fill="#0284c7"/>
+    <polygon points="815.24,120.60 839.60,132.78 839.60,135.48 815.24,123.30" fill="#0369a1"/>
+    <polygon points="839.60,108.42 863.96,120.60 839.60,132.78 815.24,120.60" fill="#38bdf8"/>
+    <polygon points="613.40,122.50 584.40,137.00 584.40,166.70 613.40,152.20" fill="#131b31" stroke="#273459" stroke-width="0.7"/>
+    <polygon points="555.40,122.50 584.40,137.00 584.40,166.70 555.40,152.20" fill="#0f1629" stroke="#273459" stroke-width="0.7"/>
+    <polygon points="584.40,108.00 613.40,122.50 584.40,137.00 555.40,122.50" fill="#192340" stroke="#273459" stroke-width="0.7"/>
+    <polygon points="608.76,119.80 584.40,131.98 584.40,134.68 608.76,122.50" fill="#0284c7"/>
+    <polygon points="560.04,119.80 584.40,131.98 584.40,134.68 560.04,122.50" fill="#0369a1"/>
+    <polygon points="584.40,107.62 608.76,119.80 584.40,131.98 560.04,119.80" fill="#38bdf8"/>
+    <polygon points="755.50,110.75 712.00,132.50 712.00,179.75 755.50,158.00" fill="#131b31" stroke="#38bdf8" stroke-width="0.9"/>
+    <polygon points="668.50,110.75 712.00,132.50 712.00,179.75 668.50,158.00" fill="#0f1629" stroke="#38bdf8" stroke-width="0.9"/>
+    <polygon points="712.00,89.00 755.50,110.75 712.00,132.50 668.50,110.75" fill="#192340" stroke="#38bdf8" stroke-width="0.9"/>
+    <polygon points="749.70,106.70 712.00,125.55 712.00,129.60 749.70,110.75" fill="#0284c7"/>
+    <polygon points="674.30,106.70 712.00,125.55 712.00,129.60 674.30,110.75" fill="#0369a1"/>
+    <polygon points="712.00,87.85 749.70,106.70 712.00,125.55 674.30,106.70" fill="#38bdf8"/>
+    <polygon points="752.60,189.30 723.60,203.80 723.60,234.85 752.60,220.35" fill="#0d1428" stroke="#273459" stroke-width="0.8"/>
+    <polygon points="694.60,189.30 723.60,203.80 723.60,234.85 694.60,220.35" fill="#0b1020" stroke="#273459" stroke-width="0.8"/>
+    <polygon points="723.60,174.80 752.60,189.30 723.60,203.80 694.60,189.30" fill="#131b31" stroke="#273459" stroke-width="0.8"/>
+    <circle cx="723.6" cy="186.6" r="5.5" fill="#22c55e" filter="url(#ma-glow)"><animate attributeName="fill" values="#f59e0b;#f59e0b;#22c55e;#22c55e;#f59e0b" keyTimes="0;0.35;0.4;0.95;1" dur="4.0s" repeatCount="indefinite"/></circle>
+    <circle r="3.8" fill="#38bdf8" filter="url(#ma-glow)"><animateMotion dur="3.4s" repeatCount="indefinite"><mpath href="#ma-r1"/></animateMotion></circle>
+    <circle r="3.5" fill="#38bdf8" filter="url(#ma-glow)"><animateMotion dur="2.5s" begin="0.7s" repeatCount="indefinite"><mpath href="#ma-r2"/></animateMotion></circle>
+    <circle r="3.5" fill="#22c55e" filter="url(#ma-glow)"><animateMotion dur="2.8s" begin="1.4s" repeatCount="indefinite"><mpath href="#ma-r3"/></animateMotion></circle>
+    <text x="38" y="54" class="eyebrow">GOOGLE ADK · FASTAPI · MULTI-TENANT · 4-TIER RBAC</text>
+    <text x="38" y="102" class="title">TAMYIZ MULTI-AGENT</text>
+    <text x="38" y="136" class="sub">10 specialist agents with strict tenant_id isolation,</text>
+    <text x="38" y="158" class="sub">human-in-the-loop approvals &amp; usage metering.</text>
+
+    <rect x="38" y="211" width="232" height="28" rx="14" fill="#131b31" stroke="#273459" stroke-width="1"/>
+    <polygon points="54,220 59,225 54,230 49,225" fill="#38bdf8"/>
+    <text x="67" y="228.5" class="pill">10 ADK AGENTS · PROTOTYPE</text>
+  </g>
+  <rect x="0.5" y="0.5" width="919" height="274" rx="14" fill="none" stroke="#273459" stroke-width="1"/>
+</svg>

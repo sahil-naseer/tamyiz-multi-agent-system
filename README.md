@@ -1,18 +1,15 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/readme/hero-dark.svg" />
-    <img src=".github/readme/hero-light.svg" width="100%" alt="TAMYIZ Multi-Agent System — 10 Google ADK Specialists" />
-  </picture>
+  <img src=".github/readme/hero.svg" width="100%" alt="TAMYIZ Multi-Agent System — 10 Google ADK Specialists" />
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Python-0f172a?style=flat-square&logo=python&logoColor=38bdf8" alt="Python" />
-  <img src="https://img.shields.io/badge/FastAPI-0f172a?style=flat-square&logo=fastapi&logoColor=38bdf8" alt="FastAPI" />
-  <img src="https://img.shields.io/badge/Google_ADK-0f172a?style=flat-square&logo=google&logoColor=38bdf8" alt="Google ADK" />
-  <img src="https://img.shields.io/badge/Gemini-0f172a?style=flat-square&logo=googlegemini&logoColor=38bdf8" alt="Gemini" />
-  <img src="https://img.shields.io/badge/SQLite-0f172a?style=flat-square&logo=sqlite&logoColor=38bdf8" alt="SQLite" />
-  <img src="https://img.shields.io/badge/4--Tier_RBAC-0f172a?style=flat-square" alt="4-Tier RBAC" />
-  <img src="https://img.shields.io/badge/Status-Learning_Prototype-4f46e5?style=flat-square&labelColor=0f172a" alt="Learning Prototype" />
+  <img src="https://img.shields.io/badge/Python-0b1020?style=flat-square&logo=python&logoColor=38bdf8" alt="Python" />
+  <img src="https://img.shields.io/badge/FastAPI-0b1020?style=flat-square&logo=fastapi&logoColor=38bdf8" alt="FastAPI" />
+  <img src="https://img.shields.io/badge/Google_ADK-0b1020?style=flat-square&logo=google&logoColor=38bdf8" alt="Google ADK" />
+  <img src="https://img.shields.io/badge/Gemini-0b1020?style=flat-square&logo=googlegemini&logoColor=38bdf8" alt="Gemini" />
+  <img src="https://img.shields.io/badge/SQLite-0b1020?style=flat-square&logo=sqlite&logoColor=38bdf8" alt="SQLite" />
+  <img src="https://img.shields.io/badge/4--Tier_RBAC-131b31?style=flat-square" alt="4-Tier RBAC" />
+  <img src="https://img.shields.io/badge/Status-Learning_Prototype-38bdf8?style=flat-square&labelColor=0b1020" alt="Learning Prototype" />
 </p>
 
 # Tamyiz multi-agent system
