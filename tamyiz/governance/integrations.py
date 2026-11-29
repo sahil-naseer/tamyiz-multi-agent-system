@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx
 
-from tamyiz.auth.security import validate_safe_external_url
+from tamyiz.auth.security import resolve_public_addresses, validate_safe_external_url
 from tamyiz.tools_registry import scrub_secrets
 
 
@@ -155,8 +155,22 @@ class ExternalApiWebhookAdapter:
                 "method": upper_method,
             }
 
-        with httpx.Client(timeout=self.timeout_seconds) as client:
-            resp = client.request(upper_method, safe_url, json=payload, headers=headers)
+        # Connect to the address that was checked, so DNS cannot change in between. Host and
+        # SNI keep the original name, so TLS certificates are still verified against it.
+        target = httpx.URL(safe_url)
+        pinned = target.copy_with(host=resolve_public_addresses(target.host)[0])
+        request_headers = httpx.Headers(headers)
+        request_headers["Host"] = target.netloc.decode("ascii")
+        with httpx.Client(
+            timeout=self.timeout_seconds, follow_redirects=False, trust_env=False
+        ) as client:
+            resp = client.request(
+                upper_method,
+                pinned,
+                json=payload,
+                headers=request_headers,
+                extensions={"sni_hostname": target.host},
+            )
             return {
                 "status": "executed" if resp.is_success else "http_error",
                 "executed": resp.is_success,

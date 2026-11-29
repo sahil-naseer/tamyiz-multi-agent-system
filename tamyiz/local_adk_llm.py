@@ -148,6 +148,18 @@ class LocalTamyizAdkLlm(BaseLlm):
                 return
 
             _, tool_resp = called_fn_responses[-1]
+            if tool_resp.get("status") != "success":
+                notice = (
+                    "Python was not run, so no result was verified. "
+                    f"Reason: {tool_resp.get('message') or 'the code did not finish successfully'}"
+                )
+                yield LlmResponse(
+                    content=types.Content(
+                        role="model", parts=[types.Part.from_text(text=notice)]
+                    ),
+                    usage_metadata=_build_usage_metadata(sys_instruction + combined_text, notice),
+                )
+                return
             stdout = str(tool_resp.get("stdout", "")).strip()
             text = (
                 f"# Quantitative & Mathematical Analysis Report\n\n"
@@ -195,6 +207,18 @@ class LocalTamyizAdkLlm(BaseLlm):
                 return
 
             _, tool_resp = called_fn_responses[-1]
+            if tool_resp.get("status") != "success":
+                notice = (
+                    "Python was not run, so no result was verified. "
+                    f"Reason: {tool_resp.get('message') or 'the code did not finish successfully'}"
+                )
+                yield LlmResponse(
+                    content=types.Content(
+                        role="model", parts=[types.Part.from_text(text=notice)]
+                    ),
+                    usage_metadata=_build_usage_metadata(sys_instruction + combined_text, notice),
+                )
+                return
             text = (
                 f"# Software Engineering & Verification Report\n\n"
                 f"- **Request**: {core_prompt}\n"

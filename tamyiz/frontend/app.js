@@ -787,3 +787,12 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 });
 
+
+// Demo sign-in shortcuts exist only where the server actually created the demo accounts.
+fetch("/api/health")
+  .then((res) => res.json())
+  .then((health) => {
+    const box = document.getElementById("demo-roles-box");
+    if (box && health.demo_accounts) box.style.display = "";
+  })
+  .catch(() => {});
