@@ -300,11 +300,44 @@ class ToolRegistry:
     # ------------------------------------------------------------------
     # Concrete Sandboxed Tool Implementations
     # ------------------------------------------------------------------
+    def _is_private_path(self, path: Path) -> bool:
+        """True for stored tenant data, the platform database and hidden files such as .env."""
+        # casefold: macOS and Windows filesystems ignore case, so "Storage/" is "storage/".
+        parts = tuple(p.casefold() for p in path.parts)
+        private = (
+            self.settings.storage_root,
+            self.settings.uploads_dir,
+            self.settings.database_path,
+            PROJECT_ROOT / "storage",
+            PROJECT_ROOT / "outputs",
+        )
+        for item in private:
+            root = tuple(p.casefold() for p in Path(item).resolve().parts)
+            if parts[: len(root)] == root:
+                return True
+        database = str(Path(self.settings.database_path).resolve()).casefold()
+        if str(path).casefold() in {database + s for s in ("-wal", "-shm", "-journal")}:
+            return True
+        project = tuple(p.casefold() for p in PROJECT_ROOT.resolve().parts)
+        inside = parts[len(project):] if parts[: len(project)] == project else parts[-1:]
+        return any(p.startswith(".") for p in inside)
+
+    def _reject_private_path(self, path: Path) -> None:
+        if self._is_private_path(path):
+            raise SecurityViolationError("Access denied: stored and hidden files are private.")
+
     def execute_python_code(self, code: str) -> dict[str, Any]:
-        """Executes a Python snippet in a restricted, timeout-enforced subprocess."""
+        """Runs a Python snippet in a time-limited subprocess. Local development only."""
         cleaned = (code or "").strip()
         if not cleaned:
             raise ValueError("Python code input cannot be empty.")
+
+        # The word list below is a guard rail, not a sandbox: it can be bypassed. Code therefore
+        # runs only on a developer's own machine, never in a deployed environment.
+        if not self.settings.is_local:
+            raise SecurityViolationError(
+                "Python execution is disabled outside local development."
+            )
 
         # Block dangerous system/network/destructive calls inside calculation snippets.
         forbidden_tokens = [
@@ -357,6 +390,7 @@ class ToolRegistry:
     def read_project_document(self, file_path: str) -> dict[str, Any]:
         """Reads an authorized local text, Markdown, CSV, JSON, or PDF document."""
         target = resolve_authorized_path(file_path, self.settings.authorized_dirs)
+        self._reject_private_path(target)
         if not target.exists() or not target.is_file():
             raise FileNotFoundError(f"Document not found: '{file_path}'")
 
@@ -403,7 +437,7 @@ class ToolRegistry:
             for path in resolved_root.rglob("*"):
                 if any(part in skip_dirs or part.startswith(".env") for part in path.parts):
                     continue
-                if not path.is_file():
+                if not path.is_file() or self._is_private_path(path.resolve()):
                     continue
                 rel = (
                     str(path.relative_to(PROJECT_ROOT))
@@ -441,6 +475,7 @@ class ToolRegistry:
     def query_sqlite_readonly(self, db_path: str, sql_query: str) -> dict[str, Any]:
         """Executes a validated read-only SELECT query on an authorized SQLite database."""
         target_db = resolve_authorized_path(db_path, self.settings.authorized_dirs)
+        self._reject_private_path(target_db)
         if not target_db.exists():
             raise FileNotFoundError(f"SQLite database not found: '{db_path}'")
 

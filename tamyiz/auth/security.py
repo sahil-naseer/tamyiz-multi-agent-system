@@ -17,6 +17,17 @@ from enum import Enum
 from typing import Any
 from urllib.parse import urlparse
 
+from config import LOCAL_ENVIRONMENTS
+
+MIN_SECRET_LENGTH = 32
+# Values that have appeared in this public repository and must never sign a token.
+_PUBLISHED_SECRETS = frozenset(
+    {
+        "change_this_in_production_to_a_long_random_secret",
+        "tamyiz-dev-hmac-secret-key-change-in-production-2026",
+    }
+)
+
 
 class Role(str, Enum):
     """Multi-tenant Role-Based Access Control roles."""
@@ -144,16 +155,20 @@ def verify_password(password: str, stored_hash: str) -> bool:
 class TokenService:
     """Signs and verifies stateless HMAC-SHA256 session tokens."""
 
-    def __init__(self, secret_key: str | None = None) -> None:
-        env_secret = os.getenv("TAMYIZ_AUTH_SECRET_KEY", "").strip()
-        if secret_key:
-            self._secret = secret_key.encode("utf-8")
-        elif env_secret and env_secret != "change_this_in_production_to_a_long_random_secret":
-            self._secret = env_secret.encode("utf-8")
-        else:
-            if os.getenv("TAMYIZ_ENV", "development").lower() == "production":
-                raise RuntimeError("TAMYIZ_AUTH_SECRET_KEY must be set in production.")
-            self._secret = hashlib.sha256(b"tamyiz-dev-ephemeral-key").digest()
+    def __init__(
+        self, secret_key: str | None = None, *, environment: str | None = None
+    ) -> None:
+        env_name = (environment or os.getenv("TAMYIZ_ENV", "development")).strip().lower()
+        secret = (secret_key or os.getenv("TAMYIZ_AUTH_SECRET_KEY", "")).strip()
+        if secret in _PUBLISHED_SECRETS:
+            secret = ""
+        if env_name not in LOCAL_ENVIRONMENTS and len(secret) < MIN_SECRET_LENGTH:
+            raise RuntimeError(
+                "TAMYIZ_AUTH_SECRET_KEY must be set to a private random value of at least "
+                f"{MIN_SECRET_LENGTH} characters outside local development."
+            )
+        # Local development without a key: random per process, so tokens end at restart.
+        self._secret = secret.encode("utf-8") if secret else secrets.token_bytes(32)
 
     def create_token(
         self,
@@ -230,6 +245,30 @@ class SlidingWindowRateLimiter:
         self._buckets[key] = history
 
 
+_NAT64_PREFIX = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _is_public_address(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address):
+        # Forms that embed an IPv4 address could otherwise smuggle in a private one.
+        if ip.ipv4_mapped or ip.sixtofour or ip.teredo or ip in _NAT64_PREFIX:
+            return False
+    return ip.is_global and not ip.is_multicast and not ip.is_reserved
+
+
+def resolve_public_addresses(hostname: str) -> list[str]:
+    """Resolves a hostname, refusing it unless every address is public. Fails closed."""
+    try:
+        infos = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
+        addresses = list(dict.fromkeys(str(info[4][0]) for info in infos))
+        public = all(_is_public_address(ipaddress.ip_address(a)) for a in addresses)
+    except (OSError, ValueError) as exc:
+        raise SSRFBlockedError(f"Host '{hostname}' could not be resolved safely.") from exc
+    if not addresses or not public:
+        raise SSRFBlockedError(f"Host '{hostname}' resolves to a private/internal address.")
+    return addresses
+
+
 def validate_safe_external_url(url: str, *, resolve_dns: bool = False) -> str:
     """Validates an external URL and blocks SSRF targets (loopback, private IPs, metadata)."""
     cleaned = (url or "").strip()
@@ -255,22 +294,12 @@ def validate_safe_external_url(url: str, *, resolve_dns: bool = False) -> str:
 
     try:
         ip = ipaddress.ip_address(hostname)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-            raise SSRFBlockedError(f"Blocked private/reserved IP address '{ip}'.")
     except ValueError:
-        # Hostname is a domain name; optionally inspect DNS resolution.
         if resolve_dns:
-            try:
-                for info in socket.getaddrinfo(hostname, None):
-                    addr = ipaddress.ip_address(info[4][0])
-                    if addr.is_private or addr.is_loopback or addr.is_link_local:
-                        raise SSRFBlockedError(
-                            f"Host '{hostname}' resolves to private/internal IP '{addr}'."
-                        )
-            except SSRFBlockedError:
-                raise
-            except OSError:
-                pass
+            resolve_public_addresses(hostname)
+    else:
+        if not _is_public_address(ip):
+            raise SSRFBlockedError(f"Blocked private/reserved IP address '{ip}'.")
 
     return cleaned
 

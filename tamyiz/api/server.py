@@ -63,6 +63,12 @@ from tamyiz.router import TaskRouter
 from tamyiz.runner import run_tamyiz_task_async
 from tamyiz.tools_registry import ToolRegistry
 
+# Published demo accounts: created only locally, and refused everywhere else even if an
+# older database still contains them.
+DEMO_EMAILS = frozenset(
+    {"admin@tamyiz.local", "org@tamyiz.local", "manager@tamyiz.local", "analyst@tamyiz.local"}
+)
+
 FRONTEND_DIR = PROJECT_ROOT / "tamyiz" / "frontend"
 
 
@@ -176,7 +182,10 @@ class PlatformContainer:
     ) -> None:
         self.settings = settings or load_settings(require_credentials=False)
         self.db = db or PlatformDatabase(self.settings.database_path)
-        self.token_service = TokenService(secret_key=self.settings.jwt_secret_key)
+        self.token_service = TokenService(
+            secret_key=self.settings.jwt_secret_key,
+            environment=self.settings.environment,
+        )
         self.rate_limiter = SlidingWindowRateLimiter(
             max_requests=self.settings.rate_limit_requests_per_minute,
             window_seconds=60,
@@ -196,7 +205,8 @@ class PlatformContainer:
         )
         self.approval_service = ApprovalService(db=self.db)
         self.recovered_tasks_on_boot = self.db.recover_interrupted_tasks()
-        self._seed_default_demo_environment()
+        if self.settings.is_local:
+            self._seed_default_demo_environment()
 
     def _seed_default_demo_environment(self) -> None:
         """Creates default enterprise workspace and RBAC users if database is empty."""
@@ -352,6 +362,7 @@ def create_app(
         has_cloud_key = bool(container.settings.active_api_key or container.settings.use_vertex_ai)
         return {
             "status": "healthy",
+            "demo_accounts": container.settings.is_local,
             "version": "2.0.0",
             "database_initialized": True,
             "recovered_interrupted_tasks": container.recovered_tasks_on_boot,
@@ -450,6 +461,8 @@ def create_app(
         container.rate_limiter.check(f"login:{client_ip}:{req.email.lower().strip()}")
         user = container.db.get_user_by_email(req.email)
         if user is None or not verify_password(req.password, user["password_hash"]):
+            raise AuthenticationError("Invalid email or password.")
+        if not container.settings.is_local and user["email"].lower().strip() in DEMO_EMAILS:
             raise AuthenticationError("Invalid email or password.")
         if not user.get("is_active", 1):
             raise AuthenticationError("User account is disabled.")
@@ -1213,7 +1226,7 @@ def create_app(
     ) -> dict[str, Any]:
         principal.require_permission(Permission.MANAGE_INTEGRATIONS)
         if req.provider == "webhook" and req.config.get("webhook_url"):
-            validate_safe_external_url(str(req.config["webhook_url"]))
+            validate_safe_external_url(str(req.config["webhook_url"]), resolve_dns=True)
         saved = container.db.upsert_integration(
             tenant_id=principal.tenant_id,
             provider_type=req.provider,

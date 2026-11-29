@@ -16,6 +16,8 @@ DEFAULT_ROUTINE_MODEL = "gemini-3.8-flash"
 DEFAULT_PRO_MODEL = "gemini-3-pro-preview"
 DEFAULT_FALLBACK_CHAIN = ("gemini-3.8-flash", "gemini-2.5-flash")
 
+LOCAL_ENVIRONMENTS = frozenset({"development", "test"})
+
 _PLACEHOLDER_KEYS = {
     "",
     "your_gemini_api_key_here",
@@ -55,12 +57,17 @@ class TamyizSettings:
     database_path: Path = PROJECT_ROOT / "storage" / "tamyiz_platform.db"
     uploads_dir: Path = PROJECT_ROOT / "storage" / "uploads"
     google_api_key: str = ""
-    jwt_secret_key: str = "tamyiz-dev-hmac-secret-key-change-in-production-2026"
+    jwt_secret_key: str = ""
     access_token_ttl_minutes: int = 480
     rate_limit_requests_per_minute: int = 120
     max_task_budget_usd: float = 25.0
     cors_allowed_origins: tuple[str, ...] = ("http://localhost:8000", "http://127.0.0.1:8000")
     authorized_dirs: tuple[Path, ...] = field(default_factory=lambda: (PROJECT_ROOT,))
+
+    @property
+    def is_local(self) -> bool:
+        """True only for an explicit local environment; anything unrecognised is treated as production."""
+        return self.environment.strip().lower() in LOCAL_ENVIRONMENTS
 
     @property
     def active_api_key(self) -> str:
@@ -179,6 +186,7 @@ def load_settings(*, require_credentials: bool = True) -> TamyizSettings:
         max_task_tokens=max(1000, max_tokens),
         usd_to_inr_rate=max(1.0, usd_to_inr),
         environment=env_name,
+        jwt_secret_key=os.getenv("TAMYIZ_AUTH_SECRET_KEY", "").strip(),
         database_url=db_url,
         storage_root=PROJECT_ROOT / "storage",
         authorized_dirs=(PROJECT_ROOT,),

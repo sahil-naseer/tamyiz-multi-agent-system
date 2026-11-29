@@ -28,10 +28,10 @@
       <!-- LOGIN FORM -->
       <form id="login-form" onsubmit="handleLogin(event)">
         <label>Work Email
-          <input type="email" id="login-email" value="admin@tamyiz.local" required />
+          <input type="email" id="login-email" required />
         </label>
         <label>Password
-          <input type="password" id="login-password" value="TamyizAdmin!2026" required />
+          <input type="password" id="login-password" required />
         </label>
         <label>Workspace Slug (Optional)
           <input type="text" id="login-tenant-slug" placeholder="tamyiz-enterprise-hq" />
@@ -62,7 +62,7 @@
         <button type="submit" class="btn btn-primary btn-block">Create Isolated Tenant Workspace</button>
       </form>
 
-      <div class="demo-roles-box">
+      <div class="demo-roles-box" id="demo-roles-box" style="display:none">
         <span class="demo-label">Quick Demo Role Presets (Tamyiz Enterprise HQ):</span>
         <div class="demo-role-buttons">
           <button type="button" class="btn btn-xs" onclick="fillDemoCredentials('admin@tamyiz.local', 'TamyizAdmin!2026')">Platform Admin</button>

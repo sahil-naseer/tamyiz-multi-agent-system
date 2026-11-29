@@ -1,6 +1,16 @@
-# TAMYIZ Multi-Agent Intelligence Platform (v2.0 SaaS Edition)
+# Tamyiz multi-agent system
 
-An enterprise-grade, multi-tenant AI agent SaaS platform built with **Google's Official Agent Development Kit (`google-adk`)**, **Gemini Models**, **FastAPI**, **Tenant-Isolated Vector RAG**, **Human-in-the-Loop Action Governance**, and **Real-Time Token & Multi-Currency (USD / INR) Cost Telemetry**.
+A prototype for exploring multi-agent systems: specialist agents built with Google ADK and Gemini, a FastAPI backend, tenant separation, human approval for outbound actions, and usage tracking.
+
+**Status:** a learning prototype. It is not deployed.
+
+Known limits:
+
+- **Storage is SQLite.** A pgvector migration file exists, but nothing uses it.
+- **Retrieval is basic.** Embeddings are hashed word and character n-grams, not a learned model.
+- **Python execution is not a sandbox.** It runs only when `TAMYIZ_ENV` is `development` or `test`. Run only code you trust.
+- **Without a Gemini key, replies come from a scripted offline model** used to exercise the pipeline. They are not real analysis.
+- **CI is not active.** The workflow in `deploy/` is a draft that GitHub does not run.
 
 ---
 
@@ -12,7 +22,7 @@ An enterprise-grade, multi-tenant AI agent SaaS platform built with **Google's O
   - `knowledge_agent` (Tenant-isolated RAG retrieval with `<untrusted_data>` prompt-injection shields)
   - `analysis_agent` (Strategic, competitor, risk, and synthesis evaluation)
   - `report_writer_agent` (Citation-backed executive report generation)
-  - `coding_agent` (Software synthesis, debugging & sandboxed verification)
+  - `coding_agent` (Software synthesis, debugging & local Python verification)
   - `document_agent` (Local authorized PDF, DOCX, CSV, JSON, MD, TXT analysis)
   - `data_analyst_agent` (Quantitative Python calculation & read-only SQLite queries)
   - `fact_checker_agent` (Source and assumption verification)
@@ -30,9 +40,12 @@ An enterprise-grade, multi-tenant AI agent SaaS platform built with **Google's O
 ## 2. Quickstart & Setup
 
 ```bash
-cd /Users/sahil/AGENTS/tamyiz_multi_agent_system
+git clone https://github.com/sahil-naseer/tamyiz-multi-agent-system.git
+cd tamyiz-multi-agent-system
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
 cp .env.example .env
-# Edit .env and set GOOGLE_API_KEY=<your_gemini_api_key>
+# Optional: set GOOGLE_API_KEY in .env to use Gemini
 ```
 
 ### Run the Multi-Tenant SaaS Web Dashboard & FastAPI Server
@@ -45,13 +58,7 @@ cp .env.example .env
 
 Open `http://127.0.0.1:8000` in your browser.
 
-**Seeded Local Demo Accounts (`tamyiz-enterprise-hq`)**:
-| Role | Email | Password |
-| :--- | :--- | :--- |
-| `platform_admin` | `admin@tamyiz.local` | `TamyizAdmin!2026` |
-| `org_admin` | `org@tamyiz.local` | `TamyizOrg!2026` |
-| `manager` | `manager@tamyiz.local` | `TamyizMgr!2026` |
-| `standard_user` | `analyst@tamyiz.local` | `TamyizUser!2026` |
+With `TAMYIZ_ENV` set to `development` or `test`, the sign-in page offers demo accounts. They are never created in any other environment, and sign-in with them is refused there.
 
 ### Run the Terminal CLI
 
@@ -73,6 +80,8 @@ Open `http://127.0.0.1:8000` in your browser.
 
 ---
 
-## 4. Cloud Run Deployment
+## 4. Cloud Run deployment (draft, untested)
 
-See [deploy/Dockerfile](deploy/Dockerfile), [deploy/cloudrun.yaml](deploy/cloudrun.yaml), and [.github/workflows/ci_deploy.yml](.github/workflows/ci_deploy.yml).
+Draft files: [Dockerfile](deploy/Dockerfile), [cloudrun.yaml](deploy/cloudrun.yaml), [ci_deploy.yml](deploy/ci_deploy.yml).
+
+Any `TAMYIZ_ENV` other than `development` or `test` counts as production: startup fails unless `TAMYIZ_AUTH_SECRET_KEY` is a private value of at least 32 characters. A container's SQLite file is lost when it is replaced, so this is not ready for real data.
