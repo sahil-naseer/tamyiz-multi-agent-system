@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="185" viewBox="0 0 920 185" role="img" aria-label="TAMYIZ MULTI-AGENT">
+  <defs>
+    <linearGradient id="rbg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#f8fafc"/>
+    </linearGradient>
+    <linearGradient id="rtit" x1="-100%" y1="0%" x2="200%" y2="0%">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="35%" stop-color="#1e40af"/>
+      <stop offset="70%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+      <animate attributeName="x1" values="-100%;0%;-100%" dur="7s" repeatCount="indefinite"/>
+      <animate attributeName="x2" values="100%;200%;100%" dur="7s" repeatCount="indefinite"/>
+    </linearGradient>
+    <radialGradient id="rorb" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#0284c7" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#0284c7" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="rgrid" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#0284c7" fill-opacity="0.10"/>
+    </pattern>
+    <clipPath id="rclip">
+      <rect x="0.5" y="0.5" width="919" height="184" rx="15"/>
+    </clipPath>
+  </defs>
+  <style>
+    .eyebrow { font-family: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, monospace; font-size: 11.5px; font-weight: 600; fill: #0284c7; letter-spacing: 1.6px; }
+    .title { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", Helvetica, Arial, sans-serif; font-size: 38px; font-weight: 800; letter-spacing: -0.5px; }
+    .sub { font-family: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, monospace; font-size: 13.5px; fill: #334155; }
+    .pill { font-family: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, monospace; font-size: 10.5px; font-weight: 700; fill: #7c3aed; letter-spacing: 0.7px; }
+    .radar { animation: rPulse 2.3s ease-out infinite; transform-origin: 679px 35px; }
+    @keyframes rPulse {
+      0% { transform: scale(1); opacity: 0.85; }
+      100% { transform: scale(2.4); opacity: 0; }
+    }
+  </style>
+  <g clip-path="url(#rclip)">
+    <rect x="0.5" y="0.5" width="919" height="184" rx="15" fill="url(#rbg)"/>
+    <rect width="920" height="185" fill="url(#rgrid)"/>
+    <circle cx="170" cy="40" r="175" fill="url(#rorb)"/>
+
+    <g fill="none" stroke="#cbd5e1" stroke-width="1.2" opacity="0.28">
+      <path id="rt1" d="M 650 148 L 735 148 L 762 122 L 882 122"/>
+      <path id="rt2" d="M 695 96 L 775 96 L 798 76 L 886 76"/>
+    </g>
+    <circle r="3" fill="#0284c7">
+      <animateMotion dur="3.6s" repeatCount="indefinite"><mpath href="#rt1"/></animateMotion>
+    </circle>
+    <circle r="3" fill="#4f46e5">
+      <animateMotion dur="4.4s" begin="1s" repeatCount="indefinite"><mpath href="#rt2"/></animateMotion>
+    </circle>
+
+    <rect x="664" y="21" width="226" height="28" rx="14" fill="#eef2ff" stroke="#c7d2fe" stroke-width="1"/>
+    <polygon points="679,30 683,35 679,40 675,35" fill="#7c3aed"/>
+    <text x="690" y="38.5" class="pill">10 ADK AGENTS · PROTOTYPE</text>
+
+    <text x="38" y="48" class="eyebrow">// GOOGLE ADK · FASTAPI · MULTI-TENANT · 4-TIER RBAC</text>
+    <text x="38" y="102" class="title" fill="url(#rtit)">TAMYIZ MULTI-AGENT</text>
+    <text x="38" y="140" class="sub">10 specialist agents with tenant isolation, approvals &amp; usage metering</text>
+    <rect x="0" y="181.5" width="920" height="3.5" fill="url(#rtit)"/>
+  </g>
+  <rect x="0.5" y="0.5" width="919" height="184" rx="15" fill="none" stroke="#e2e8f0" stroke-width="1"/>
+</svg>

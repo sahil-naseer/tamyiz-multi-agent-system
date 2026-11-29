@@ -1,20 +1,39 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/readme/hero-dark.svg" />
+    <img src=".github/readme/hero-light.svg" width="100%" alt="TAMYIZ Multi-Agent System — 10 Google ADK Specialists" />
+  </picture>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-0f172a?style=flat-square&logo=python&logoColor=38bdf8" alt="Python" />
+  <img src="https://img.shields.io/badge/FastAPI-0f172a?style=flat-square&logo=fastapi&logoColor=38bdf8" alt="FastAPI" />
+  <img src="https://img.shields.io/badge/Google_ADK-0f172a?style=flat-square&logo=google&logoColor=38bdf8" alt="Google ADK" />
+  <img src="https://img.shields.io/badge/Gemini-0f172a?style=flat-square&logo=googlegemini&logoColor=38bdf8" alt="Gemini" />
+  <img src="https://img.shields.io/badge/SQLite-0f172a?style=flat-square&logo=sqlite&logoColor=38bdf8" alt="SQLite" />
+  <img src="https://img.shields.io/badge/4--Tier_RBAC-0f172a?style=flat-square" alt="4-Tier RBAC" />
+  <img src="https://img.shields.io/badge/Status-Learning_Prototype-4f46e5?style=flat-square&labelColor=0f172a" alt="Learning Prototype" />
+</p>
+
 # Tamyiz multi-agent system
 
 A prototype for exploring multi-agent systems: specialist agents built with Google ADK and Gemini, a FastAPI backend, tenant separation, human approval for outbound actions, and usage tracking.
 
-**Status:** a learning prototype. It is not deployed.
-
-Known limits:
-
-- **Storage is SQLite.** A pgvector migration file exists, but nothing uses it.
-- **Retrieval is basic.** Embeddings are hashed word and character n-grams, not a learned model.
-- **Python execution is not a sandbox.** It runs only when `TAMYIZ_ENV` is `development` or `test`. Run only code you trust.
-- **Without a Gemini key, replies come from a scripted offline model** used to exercise the pipeline. They are not real analysis.
-- **CI is not active.** The workflow in `deploy/` is a draft that GitHub does not run.
-
 ---
 
 ## 1. Architecture Overview
+
+```mermaid
+flowchart TB
+  U[User / Tenant Client] --> API[FastAPI + 4-Tier RBAC + Rate Limiter]
+  API --> DB[(SQLite PlatformDatabase<br/>Strict tenant_id Scoping)]
+  API --> COORD[tamyiz_coordinator<br/>Root Orchestrator]
+  COORD --> SPEC[10 Specialist Agents<br/>research · knowledge · analysis · report · coding<br/>document · data_analyst · fact_checker · execution · comm]
+  SPEC --> HITL{Outbound Action?}
+  HITL -- No --> RES[Response + Usage Metering + Audit Event]
+  HITL -- Yes --> APP[Human Approval Queue<br/>manager / org_admin]
+  APP -- Approved --> EXT[Email / WhatsApp / Webhook Adapters]
+```
 
 - **Coordinator & 10 Specialist Agents (`google-adk`)**:
   - `tamyiz_coordinator` (Root Orchestrator)
@@ -34,6 +53,16 @@ Known limits:
   - PBKDF2-HMAC-SHA256 password hashing (260,000 iterations), HMAC-SHA256 signed stateless session tokens, sliding-window rate limiting, and granular permissions across `platform_admin`, `org_admin`, `manager`, and `standard_user`.
 - **Human-in-the-Loop Governance & Honest External Integrations**:
   - Outbound Email (SMTP), WhatsApp Cloud API, and Webhook/CRM actions require explicit `manager` or `org_admin` approval (`PENDING` -> `APPROVED` -> `EXECUTED` / `APPROVED_NOT_CONFIGURED`). Unconfigured adapters honestly report `not_configured` and never fake delivery.
+
+### Status & Known Limits
+
+**Status:** a learning prototype. It is not deployed.
+
+- **Storage is SQLite.** A pgvector migration file exists, but nothing uses it.
+- **Retrieval is basic.** Embeddings are hashed word and character n-grams, not a learned model.
+- **Python execution is not a sandbox.** It runs only when `TAMYIZ_ENV` is `development` or `test`. Run only code you trust.
+- **Without a Gemini key, replies come from a scripted offline model** used to exercise the pipeline. They are not real analysis.
+- **CI is not active.** The workflow in `deploy/` is a draft that GitHub does not run.
 
 ---
 
