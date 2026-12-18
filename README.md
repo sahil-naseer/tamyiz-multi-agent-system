@@ -1,6 +1,8 @@
-<p align="center">
-  <img src=".github/readme/hero.svg" width="100%" alt="TAMYIZ Multi-Agent System — 10 Google ADK Specialists" />
-</p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/readme/header-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset=".github/readme/header-light.svg" />
+  <img src=".github/readme/header-light.svg" width="100%" alt="TAMYIZ Multi-Agent System: Ten Google ADK specialist agents behind a FastAPI server." />
+</picture>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Python-0b1020?style=flat-square&logo=python&logoColor=38bdf8" alt="Python" />
